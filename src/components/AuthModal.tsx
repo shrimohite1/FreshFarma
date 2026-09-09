@@ -16,6 +16,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { registerBiometricPasskey, promptBiometricAuth } from '../lib/security';
 import { UserRole } from '../types';
+import { useBodyScrollLock } from '../lib/useBodyScrollLock';
 
 export const AuthModal: React.FC = () => {
   const {
@@ -27,6 +28,8 @@ export const AuthModal: React.FC = () => {
     currentSociety,
     t,
   } = useApp();
+
+  useBodyScrollLock(isAuthModalOpen);
 
   const [authMode, setAuthMode] = useState<'login' | 'passkey' | 'roles'>('login');
   const [emailInput, setEmailInput] = useState(currentUser.email);
@@ -89,8 +92,13 @@ export const AuthModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
-      <div className="bg-white dark:bg-[#242422] w-full max-w-md rounded-2xl overflow-hidden shadow-2xl border border-[#E0E0D8] dark:border-[#383834] flex flex-col">
+    <div 
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setIsAuthModalOpen(false);
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in overscroll-contain touch-none"
+    >
+      <div className="bg-white dark:bg-[#242422] w-full max-w-md rounded-2xl overflow-hidden shadow-2xl border border-[#E0E0D8] dark:border-[#383834] flex flex-col overscroll-contain">
         
         {/* Header */}
         <div className="p-5 border-b border-[#EAEAE0] dark:border-[#383834] flex items-center justify-between">

@@ -9,6 +9,7 @@ import { OrdersView } from './components/OrdersView';
 import { FarmerDashboard } from './components/FarmerDashboard';
 import { AuthModal } from './components/AuthModal';
 import { FarmerAuthModal } from './components/FarmerAuthModal';
+import { ComplaintModal } from './components/ComplaintModal';
 import { OfflineSyncIndicator } from './components/OfflineSyncIndicator';
 import { Order } from './types';
 import { 
@@ -26,6 +27,9 @@ const MainAppContent: React.FC = () => {
     t,
     isFarmerAuthModalOpen,
     setIsFarmerAuthModalOpen,
+    isComplaintModalOpen,
+    setIsComplaintModalOpen,
+    complaintPreFill,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'catalog' | 'orders' | 'farmer'>('catalog');
@@ -37,7 +41,7 @@ const MainAppContent: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F5F0] dark:bg-[#1A1A18] text-[#2D2D2A] dark:text-[#F5F5F0] flex flex-col font-sans transition-colors duration-200 selection:bg-[#5A5A40] selection:text-white">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#F5F5F0] dark:bg-[#1A1A18] text-[#2D2D2A] dark:text-[#F5F5F0] flex flex-col font-sans transition-colors duration-200 selection:bg-[#5A5A40] selection:text-white">
       
       {/* Top Navigation Bar */}
       <Navbar
@@ -48,16 +52,19 @@ const MainAppContent: React.FC = () => {
       />
 
       {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 min-w-0 max-w-full overflow-x-hidden">
         
         {/* Tab 1: Produce Catalog View */}
         {activeTab === 'catalog' && (
-          <ProduceCatalog searchQuery={searchQuery} />
+          <ProduceCatalog 
+            searchQuery={searchQuery} 
+            setSearchQuery={setSearchQuery} 
+          />
         )}
 
         {/* Tab 2: Orders View */}
         {activeTab === 'orders' && (
-          <OrdersView />
+          <OrdersView onBrowseCatalog={() => setActiveTab('catalog')} />
         )}
 
         {/* Tab 3: Farmer Dashboard */}
@@ -83,6 +90,11 @@ const MainAppContent: React.FC = () => {
         onClose={() => setIsFarmerAuthModalOpen(false)}
         onSuccess={() => setActiveTab('farmer')}
       />
+      <ComplaintModal
+        isOpen={isComplaintModalOpen}
+        onClose={() => setIsComplaintModalOpen(false)}
+        preFill={complaintPreFill}
+      />
       <OfflineSyncIndicator />
 
       {/* Footer */}
@@ -95,10 +107,10 @@ const MainAppContent: React.FC = () => {
             <div className="space-y-2 md:col-span-2">
               <div className="flex items-center gap-2">
                 <div className="w-7 h-7 rounded-lg bg-[#5A5A40] text-white flex items-center justify-center font-bold text-sm">
-                  H
+                  F
                 </div>
                 <span className="font-serif font-bold text-lg tracking-tight text-[#2D2D2A] dark:text-white">
-                  Harvester<span className="text-[#8C4E34]">.</span>
+                  Fresh<span className="text-[#8C4E34]">Farma</span>
                 </span>
                 <span className="text-[10px] bg-[#EAEAE0] dark:bg-[#33332E] text-[#5A5A40] dark:text-[#C5C5B5] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider">
                   Direct Society Drops

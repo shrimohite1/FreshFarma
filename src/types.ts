@@ -227,9 +227,71 @@ export interface AnalyticsSummary {
   }[];
 }
 
+export interface QualityComplaint {
+  id: string;
+  ticketNumber: string;
+  orderId?: string;
+  orderNumber?: string;
+  customerName: string;
+  customerPhone: string;
+  societyName: string;
+  flatWing: string;
+  produceName: string;
+  issueType: 'rotten_spoiled' | 'damaged_transit' | 'pest_defect' | 'weight_shortage' | 'other';
+  affectedQty: string;
+  description: string;
+  preferredAction: 'replacement_tomorrow' | 'refund_credit';
+  status: 'pending' | 'replacement_scheduled' | 'refunded' | 'resolved';
+  photoUrl?: string;
+  createdAt: string;
+  farmerNote?: string;
+}
+
 export interface OfflineAction {
   id: string;
   type: 'CREATE_ORDER' | 'UPDATE_LOT' | 'ADD_REVIEW' | 'UPDATE_STATUS';
   payload: any;
   timestamp: number;
+}
+
+export interface StoreSettings {
+  // App & Brand Identity
+  appName: string;
+  appTagline: string;
+  announcementBanner: string;
+  showAnnouncement: boolean;
+  heroBadgeText: string;
+
+  // Farmer & Farm Details
+  farmName: string;
+  farmerName: string;
+  farmerPhone: string;
+  farmerEmail: string;
+  upiId: string;
+  upiBeneficiaryName?: string;
+  paymentQrUrl?: string;
+  paymentQrNotes?: string;
+  farmAddress: string;
+  farmDistanceKm: number;
+  farmBio: string;
+
+  // Schedule, Timings & Slots
+  cutoffTime: string;
+  morningSlotTitle: string;
+  morningSlotRange: string;
+  eveningSlotTitle: string;
+  eveningSlotRange: string;
+  operatingDays: string;
+
+  // Pricing & Society Delivery Rules
+  deliveryFee: number;
+  freeDeliveryThreshold: number;
+  minOrderAmount: number;
+  societyBulkDiscountPercent: number;
+
+  // Guarantee & Rotten Replacement Policy
+  guaranteeHeadline: string;
+  guaranteePolicy: string;
+  supportWhatsapp: string;
+  supportHours: string;
 }

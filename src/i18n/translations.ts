@@ -18,7 +18,7 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
 export const translations: Record<LanguageCode, Record<string, string>> = {
   en: {
     // Brand & Header
-    brand_name: 'Harvester',
+    brand_name: 'FreshFarma',
     brand_tagline: 'Direct Farm-to-Society Fresh Produce',
     society_select: 'Deliver to Society',
     slot_select: 'Delivery Slot',
@@ -157,7 +157,7 @@ export const translations: Record<LanguageCode, Record<string, string>> = {
 
   hi: {
     // Brand & Header
-    brand_name: 'हार्वेस्टर',
+    brand_name: 'फ्रेशफार्मा',
     brand_tagline: 'खेत से सीधे आपके सोसाइटी तक ताज़ा फल व सब्ज़ियाँ',
     society_select: 'सोसाइटी चुनें',
     slot_select: 'डिलीवरी स्लॉट',
@@ -296,7 +296,7 @@ export const translations: Record<LanguageCode, Record<string, string>> = {
 
   mr: {
     // Brand & Header
-    brand_name: 'हार्वेस्टर',
+    brand_name: 'फ्रेशफार्मा',
     brand_tagline: 'थेट शेतातून आपल्या सोसायटीत ताजी फळे व भाज्या',
     society_select: 'सोसायटी निवडा',
     slot_select: 'डिलिव्हरी वेळ',
@@ -434,7 +434,7 @@ export const translations: Record<LanguageCode, Record<string, string>> = {
   },
 
   es: {
-    brand_name: 'Harvester',
+    brand_name: 'FreshFarma',
     brand_tagline: 'Productos frescos de la granja a tu comunidad residencial',
     society_select: 'Seleccionar Comunidad',
     slot_select: 'Horario de Entrega',
@@ -553,7 +553,7 @@ export const translations: Record<LanguageCode, Record<string, string>> = {
   },
 
   kn: {
-    brand_name: 'ಹಾರ್ವೆಸ್ಟರ್',
+    brand_name: 'ಫ್ರೆಶ್‌ಫಾರ್ಮಾ',
     brand_tagline: 'ತೋಟದಿಂದ ನೇರವಾಗಿ ನಿಮ್ಮ ಅಪಾರ್ಟ್‌ಮೆಂಟ್‌ಗೆ ತಾಜಾ ತರಕಾರಿಗಳು ಮತ್ತು ಹಣ್ಣುಗಳು',
     society_select: 'ಸೊಸೈಟಿ ಆಯ್ಕೆಮಾಡಿ',
     slot_select: 'ಡೆಲಿವರಿ ಸಮಯ',

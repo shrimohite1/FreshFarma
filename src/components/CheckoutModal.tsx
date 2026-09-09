@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import confetti from 'canvas-confetti';
 import { 
   X, 
+  ArrowLeft,
   MapPin, 
   User, 
   Phone, 
@@ -13,10 +14,14 @@ import {
   ArrowRight,
   ShieldCheck,
   ShoppingBag,
-  FileText
+  FileText,
+  Copy,
+  Check
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Order } from '../types';
+import { useSwipeGesture } from '../lib/useSwipeGesture';
+import { useBodyScrollLock } from '../lib/useBodyScrollLock';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -37,10 +42,50 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     cartSubtotal,
     cartTotal,
     createOrder,
+    setIsCartDrawerOpen,
+    storeSettings,
     t,
   } = useApp();
 
   const [step, setStep] = useState<'details' | 'payment' | 'success'>('details');
+  const [copiedUpi, setCopiedUpi] = useState(false);
+
+  const handleCopyUpi = () => {
+    const upi = storeSettings?.upiId || 'freshfarma.kisan@okhdfcbank';
+    navigator.clipboard.writeText(upi);
+    setCopiedUpi(true);
+    setTimeout(() => setCopiedUpi(false), 2000);
+  };
+
+  const handleStepBack = () => {
+    if (step === 'payment') {
+      setStep('details');
+    } else if (step === 'details') {
+      onClose();
+      setIsCartDrawerOpen(true);
+    }
+  };
+
+  const swipeHandlers = useSwipeGesture({
+    onSwipeRight: () => handleStepBack(),
+  });
+
+  // Robustly lock body scrolling across mobile and desktop
+  useBodyScrollLock(isOpen);
+
+  React.useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isOpen && step !== 'success') {
+        onClose();
+      }
+    };
+    if (isOpen) {
+      window.addEventListener('keydown', handleKeyDown);
+    }
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, step, onClose]);
   
   // Resident details (No login required - resident enters their info directly)
   const [customerName, setCustomerName] = useState(currentUser.name || '');
@@ -143,24 +188,42 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-      <div className="bg-white dark:bg-[#242422] w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl border border-[#DCDCD2] dark:border-[#3D3D38] flex flex-col max-h-[90vh]">
+    <div 
+      onClick={(e) => {
+        if (e.target === e.currentTarget && step !== 'success') onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in overscroll-contain touch-none"
+    >
+      <div 
+        {...swipeHandlers}
+        className="bg-white dark:bg-[#242422] w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl border border-[#DCDCD2] dark:border-[#3D3D38] flex flex-col max-h-[92vh] transition-all overscroll-contain"
+      >
         
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-[#DCDCD2] dark:border-[#3D3D38] flex items-center justify-between bg-[#FBFBFA] dark:bg-[#20201E]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#5A5A40] text-white flex items-center justify-center font-bold text-sm shadow-2xs">
+        <div className="p-3.5 sm:p-5 border-b border-[#DCDCD2] dark:border-[#3D3D38] flex items-center justify-between bg-[#FBFBFA] dark:bg-[#20201E] shrink-0 touch-none select-none">
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            {step !== 'success' && (
+              <button
+                type="button"
+                onClick={handleStepBack}
+                className="w-8 h-8 rounded-full bg-[#EAEAE0] dark:bg-[#2D2D2A] text-[#2D2D2A] dark:text-zinc-200 flex items-center justify-center hover:bg-[#DCDCD2] transition shrink-0 active:scale-95"
+                title={step === 'payment' ? 'Back to Address Details' : 'Back to Cart'}
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <div className="w-8 h-8 rounded-lg bg-[#5A5A40] text-white flex items-center justify-center font-bold text-sm shadow-2xs shrink-0">
               <ShoppingBag className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="font-serif font-bold text-base sm:text-lg text-[#2D2D2A] dark:text-white">
-                {step === 'details' && 'Society Resident Checkout'}
+              <h3 className="font-serif font-bold text-sm sm:text-lg text-[#2D2D2A] dark:text-white leading-tight">
+                {step === 'details' && 'Resident Checkout'}
                 {step === 'payment' && 'Select Payment Option'}
-                {step === 'success' && 'Order Placed Directly to Farmer'}
+                {step === 'success' && 'Order Placed to Farmer'}
               </h3>
-              <p className="text-[11px] text-[#2D2D2A]/60 dark:text-zinc-400">
-                {step === 'details' && 'Enter your society and flat address — no login required'}
-                {step === 'payment' && 'Choose Online Payment or Cash on Delivery'}
+              <p className="text-[10px] sm:text-[11px] text-[#2D2D2A]/60 dark:text-zinc-400 truncate max-w-[200px] sm:max-w-none">
+                {step === 'details' && 'Enter society & flat — no login needed'}
+                {step === 'payment' && 'Online Payment or Cash on Delivery'}
                 {step === 'success' && 'Dispatched directly into Farmer Console'}
               </p>
             </div>
@@ -170,7 +233,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="w-8 h-8 rounded-full bg-[#EAEAE0] dark:bg-[#2D2D2A] text-[#2D2D2A] dark:text-zinc-300 flex items-center justify-center hover:bg-[#DCDCD2] transition"
+              className="w-8 h-8 rounded-full bg-[#EAEAE0] dark:bg-[#2D2D2A] text-[#2D2D2A] dark:text-zinc-300 flex items-center justify-center hover:bg-[#DCDCD2] transition shrink-0"
+              title="Close"
             >
               <X className="w-4 h-4" />
             </button>
@@ -178,7 +242,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         </div>
 
         {/* Form Body */}
-        <div className="p-5 sm:p-6 overflow-y-auto space-y-4">
+        <div className="p-4 sm:p-6 flex-1 min-h-0 overflow-y-auto space-y-4 overscroll-contain touch-pan-y">
           
           {/* STEP 1: RESIDENT DETAILS */}
           {step === 'details' && (
@@ -304,14 +368,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               </div>
 
-              {/* Next Button */}
-              <button
-                type="submit"
-                className="w-full py-3 bg-[#5A5A40] hover:bg-[#484833] text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2"
-              >
-                <span>Continue to Payment Options</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              {/* Navigation Action Buttons */}
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    setIsCartDrawerOpen(true);
+                  }}
+                  className="px-4 py-3 bg-[#EAEAE0] dark:bg-[#2D2D2A] text-[#2D2D2A] dark:text-zinc-300 font-bold text-xs rounded-xl hover:bg-[#DCDCD2] transition flex items-center gap-1.5 shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Cart</span>
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-3 bg-[#5A5A40] hover:bg-[#484833] text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2"
+                >
+                  <span>Continue to Payment</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
             </form>
           )}
 
@@ -384,19 +461,65 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {/* Online Payment Details (UPI / QR) */}
               {paymentMethod === 'online' && (
                 <div className="bg-[#EAEAE0] dark:bg-[#2D2D2A] p-4 rounded-xl border border-[#DCDCD2] dark:border-[#3D3D38] space-y-3">
-                  <div className="flex items-center justify-center gap-2 mb-1">
-                    <span className="font-bold text-xs text-[#2D2D2A] dark:text-white">Scan & Pay via any UPI App:</span>
-                  </div>
-                  <div className="w-32 h-32 bg-white p-2 rounded-xl mx-auto shadow-2xs border border-[#DCDCD2] flex flex-col items-center justify-center">
-                    <QrCode className="w-24 h-24 text-[#2D2D2A]" />
-                  </div>
-                  <div className="text-center">
-                    <span className="text-[11px] font-mono text-[#8C4E34] font-bold block bg-white dark:bg-[#1E1E1C] px-3 py-1 rounded-md max-w-xs mx-auto border border-[#DCDCD2] dark:border-[#3D3D38]">
-                      farmfresh.harvest@okhdfcbank
+                  <div className="flex items-center justify-between text-xs border-b border-[#DCDCD2] dark:border-[#3D3D38] pb-2">
+                    <span className="font-bold text-[#2D2D2A] dark:text-white">Scan & Pay via UPI:</span>
+                    <span className="text-[10px] font-semibold text-[#8C4E34] bg-white dark:bg-[#1E1E1C] px-2 py-0.5 rounded-full border border-[#DCDCD2] dark:border-[#3D3D38]">
+                      0% Commission Direct to Farmer
                     </span>
-                    <span className="text-[10px] text-[#2D2D2A]/60 dark:text-zinc-400 block mt-1">
-                      Direct transfer to Kisan Balasaheb Shinde Collective account
-                    </span>
+                  </div>
+
+                  {/* QR Code Container */}
+                  <div className="flex flex-col items-center justify-center">
+                    <div className="w-36 h-36 bg-white p-2 rounded-2xl mx-auto shadow-sm border border-[#DCDCD2] dark:border-zinc-700 flex items-center justify-center overflow-hidden">
+                      {storeSettings?.paymentQrUrl ? (
+                        <img 
+                          src={storeSettings.paymentQrUrl} 
+                          alt="Farmer Official Payment QR" 
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center justify-center p-2 text-center">
+                          <QrCode className="w-24 h-24 text-[#2D2D2A]" />
+                          <span className="text-[9px] font-bold text-[#707068] uppercase tracking-wider mt-1">
+                            UPI QR Code
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    {storeSettings?.paymentQrUrl && (
+                      <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold mt-1.5 flex items-center gap-1">
+                        <Check className="w-3 h-3" /> Farmer's Verified QR Code
+                      </span>
+                    )}
+                  </div>
+
+                  {/* UPI ID with One-Click Copy */}
+                  <div className="text-center space-y-1.5">
+                    <div className="inline-flex items-center gap-1.5 bg-white dark:bg-[#1E1E1C] px-3 py-1.5 rounded-xl border border-[#DCDCD2] dark:border-[#3D3D38] shadow-2xs max-w-full">
+                      <span className="text-xs font-mono text-[#8C4E34] font-bold truncate">
+                        {storeSettings?.upiId || 'freshfarma.kisan@okhdfcbank'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyUpi}
+                        className="p-1 rounded-md text-[#707068] hover:text-[#2D2D2A] dark:hover:text-white hover:bg-[#EAEAE0] dark:hover:bg-[#33332E] transition shrink-0"
+                        title="Copy UPI ID"
+                      >
+                        {copiedUpi ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="text-[11px] text-[#2D2D2A] dark:text-zinc-200 font-semibold">
+                      Beneficiary: <span className="text-[#5A5A40] dark:text-[#C5C5B0] font-bold">{storeSettings?.upiBeneficiaryName || storeSettings?.farmerName || 'FreshFarma Farmer Collective'}</span>
+                    </div>
+
+                    <p className="text-[10px] text-[#2D2D2A]/60 dark:text-zinc-400 max-w-xs mx-auto leading-normal">
+                      {storeSettings?.paymentQrNotes || 'Scan using Google Pay, PhonePe, Paytm, BHIM, or any UPI app.'}
+                    </p>
                   </div>
                 </div>
               )}
@@ -483,7 +606,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="border-t border-[#DCDCD2] dark:border-[#3D3D38] pt-2 space-y-1">
                   <span className="text-[10px] uppercase font-bold text-[#2D2D2A]/60 dark:text-zinc-400 block">Ordered Produce:</span>
                   {(createdOrder.items || []).map((item, idx) => (
-                    <div key={item.produceId || idx} className="flex justify-between text-[11px]">
+                    <div key={`${item.produceId || 'item'}-${idx}`} className="flex justify-between text-[11px]">
                       <span>{item.produceName} ({item.quantity} {item.unit})</span>
                       <span className="font-semibold text-[#2D2D2A] dark:text-white">₹{item.price * item.quantity}</span>
                     </div>

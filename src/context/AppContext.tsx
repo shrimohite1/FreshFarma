@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode } from 'react';
 import { 
   ProduceItem, 
   HarvestLot, 
@@ -12,12 +12,55 @@ import {
   AppUser, 
   AppNotification, 
   OfflineAction, 
-  UserRole 
+  UserRole,
+  QualityComplaint,
+  StoreSettings 
 } from '../types';
 import { translations, LanguageCode } from '../i18n/translations';
 import { INITIAL_PRODUCE, INITIAL_SOCIETIES, INITIAL_LOTS, INITIAL_ORDERS, INITIAL_REVIEWS, INITIAL_SUBSCRIPTIONS } from '../data/initialData';
 
+export const DEFAULT_STORE_SETTINGS: StoreSettings = {
+  appName: 'FreshFarma',
+  appTagline: 'Direct Farm-to-Society Fresh Produce • 0% Middlemen',
+  announcementBanner: 'Fresh farm harvest delivered directly to your society gate.',
+  showAnnouncement: false,
+  heroBadgeText: 'Direct Society Delivery',
+
+  farmName: 'Sahyadri Natural Agro Orchards',
+  farmerName: 'Kisanrao V. Patil',
+  farmerPhone: '+91 98221 00987',
+  farmerEmail: 'farmer.kisan@sahyadriagro.in',
+  upiId: 'freshfarma.kisan@okhdfcbank',
+  upiBeneficiaryName: 'Kisanrao Patil (FreshFarma Collective)',
+  paymentQrUrl: '',
+  paymentQrNotes: 'Scan using any UPI App (Google Pay, PhonePe, Paytm, BHIM)',
+  farmAddress: 'Survey 42, Purandar Valley, Saswad, Pune, Maharashtra 412301',
+  farmDistanceKm: 18,
+  farmBio: 'Family-owned organic orchard cultivating indigenous heirlooms with drip irrigation & solar pump power since 2012.',
+
+  cutoffTime: '09:00 PM',
+  morningSlotTitle: 'Morning Slot',
+  morningSlotRange: '06:30 AM - 08:30 AM',
+  eveningSlotTitle: 'Evening Drop',
+  eveningSlotRange: '05:00 PM - 07:30 PM',
+  operatingDays: 'Daily Drops (Monday to Sunday)',
+
+  deliveryFee: 0,
+  freeDeliveryThreshold: 199,
+  minOrderAmount: 99,
+  societyBulkDiscountPercent: 10,
+
+  guaranteeHeadline: '100% Rotten-Free Replacement Guarantee',
+  guaranteePolicy: 'If any vegetable or fruit arrives damaged, spoiled, or rotten, report it within 24 hours. We provide an instant free replacement in tomorrow morning society drop or an immediate 100% UPI refund.',
+  supportWhatsapp: '+91 98221 00987',
+  supportHours: '6:00 AM - 9:30 PM Daily',
+};
+
 interface AppContextType {
+  // Store Settings & Farmer Customization
+  storeSettings: StoreSettings;
+  updateStoreSettings: (updates: Partial<StoreSettings>) => void;
+  resetStoreSettings: () => void;
   // Localization & Theme
   language: LanguageCode;
   setLanguage: (lang: LanguageCode) => void;
@@ -39,10 +82,14 @@ interface AppContextType {
   isFarmerAuthenticated: boolean;
   isFarmerAuthModalOpen: boolean;
   setIsFarmerAuthModalOpen: (open: boolean) => void;
+  farmerPasscode: string;
+  changeFarmerPasscode: (newPasscode: string) => boolean;
   unlockFarmerWithPasscode: (code: string) => boolean;
   unlockFarmerWithBiometrics: () => Promise<boolean>;
   lockFarmer: () => void;
   attemptAccessFarmer: () => boolean;
+  farmerDashboardTab: 'society_orders' | 'inventory' | 'complaints' | 'analytics' | 'settings';
+  setFarmerDashboardTab: (tab: 'society_orders' | 'inventory' | 'complaints' | 'analytics' | 'settings') => void;
 
   // Society & Logistics
   societies: HousingSociety[];
@@ -80,8 +127,16 @@ interface AppContextType {
 
   // Orders & Fulfillment
   orders: Order[];
+  customerOrders: Order[];
+  myOrderIds: string[];
   createOrder: (orderData: Partial<Order>) => Promise<Order>;
   updateOrderStatus: (orderId: string, status: OrderStatus, note?: string) => Promise<void>;
+  deleteOrder: (orderId: string) => Promise<void>;
+  eraseAllOrders: () => Promise<void>;
+  resetDemoOrders: () => Promise<void>;
+  eraseAllComplaints: () => Promise<void>;
+  resetProduceInventory: () => Promise<void>;
+  eraseAllAppData: () => Promise<void>;
   settleOrderBill: (orderId: string) => Promise<void>;
   settleSocietyOrders: (societyName: string) => Promise<void>;
   activeTrackingOrder: Order | null;
@@ -90,6 +145,31 @@ interface AppContextType {
   // Reviews
   reviews: CustomerReview[];
   addReview: (review: Partial<CustomerReview>) => Promise<void>;
+
+  // Complaints & Rotten Produce Replacement
+  complaints: QualityComplaint[];
+  isComplaintModalOpen: boolean;
+  setIsComplaintModalOpen: (open: boolean) => void;
+  complaintPreFill: {
+    orderId?: string;
+    orderNumber?: string;
+    produceName?: string;
+    customerName?: string;
+    customerPhone?: string;
+    societyName?: string;
+    flatWing?: string;
+  } | null;
+  openComplaintModal: (prefill?: {
+    orderId?: string;
+    orderNumber?: string;
+    produceName?: string;
+    customerName?: string;
+    customerPhone?: string;
+    societyName?: string;
+    flatWing?: string;
+  } | null) => void;
+  addComplaint: (complaint: Partial<QualityComplaint>) => Promise<QualityComplaint>;
+  updateComplaintStatus: (id: string, status: QualityComplaint['status'], farmerNote?: string) => Promise<void>;
 
   // Notifications
   notifications: AppNotification[];
@@ -160,6 +240,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return sessionStorage.getItem('farmfresh_farmer_auth') === 'true';
   });
   const [isFarmerAuthModalOpen, setIsFarmerAuthModalOpen] = useState(false);
+  const [farmerPasscode, setFarmerPasscode] = useState<string>(() => {
+    return localStorage.getItem('farmfresh_farmer_passcode') || '1234';
+  });
+  const [farmerDashboardTab, setFarmerDashboardTab] = useState<'society_orders' | 'inventory' | 'complaints' | 'analytics' | 'settings'>('society_orders');
+
+  const changeFarmerPasscode = (newCode: string): boolean => {
+    const trimmed = newCode.trim();
+    if (trimmed.length < 4) return false;
+    setFarmerPasscode(trimmed);
+    localStorage.setItem('farmfresh_farmer_passcode', trimmed);
+    addNotification('Passcode Changed', `Admin terminal passcode updated successfully.`, 'security');
+    return true;
+  };
 
   // Societies & Logistics
   const [societies, setSocieties] = useState<HousingSociety[]>(INITIAL_SOCIETIES);
@@ -183,16 +276,79 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
   const [subscriptions, setSubscriptions] = useState<RecurringSubscription[]>(INITIAL_SUBSCRIPTIONS);
 
+  // Helper to deduplicate orders array by order.id preserving first occurrence
+  const deduplicateOrders = (orderList: Order[]): Order[] => {
+    const seen = new Set<string>();
+    const result: Order[] = [];
+    for (const order of orderList) {
+      if (!order || !order.id) continue;
+      if (!seen.has(order.id)) {
+        seen.add(order.id);
+        result.push(order);
+      }
+    }
+    return result;
+  };
+
+  // Helper to upsert an order into an order list without duplicate keys
+  const upsertOrderInList = (orderList: Order[], order: Order): Order[] => {
+    const index = orderList.findIndex(o => o.id === order.id);
+    if (index >= 0) {
+      const next = [...orderList];
+      next[index] = { ...next[index], ...order };
+      return next;
+    }
+    return [order, ...orderList];
+  };
+
   // Orders
   const [orders, setOrders] = useState<Order[]>(() => {
     try {
       const saved = localStorage.getItem('farmfresh_orders');
-      return saved ? JSON.parse(saved) : INITIAL_ORDERS;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return deduplicateOrders(parsed);
+        }
+      }
+      return INITIAL_ORDERS;
     } catch {
       return INITIAL_ORDERS;
     }
   });
   const [activeTrackingOrder, setActiveTrackingOrder] = useState<Order | null>(null);
+
+  // Private customer order IDs tracking (Strict privacy: each customer only sees their own orders)
+  const [myOrderIds, setMyOrderIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('farmfresh_my_order_ids');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    // Default initial order for the current logged-in resident
+    return ['ord_1001'];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('farmfresh_my_order_ids', JSON.stringify(myOrderIds));
+    } catch {}
+  }, [myOrderIds]);
+
+  // Strictly filter orders belonging ONLY to this resident customer (privacy enforcement)
+  const customerOrders = useMemo(() => {
+    const userOrders = orders.filter(order => {
+      // 1. Direct match by IDs placed in this session/device
+      if (myOrderIds.includes(order.id)) return true;
+      // 2. Match by logged-in customer ID
+      if (currentUser?.id && (order.customerId === currentUser.id || order.customerId === 'cust_1')) return true;
+      // 3. Match by customer phone number
+      if (currentUser?.phone && order.customerPhone && order.customerPhone === currentUser.phone) return true;
+      // 4. Match by customer exact name
+      if (currentUser?.name && order.customerName && order.customerName.trim().toLowerCase() === currentUser.name.trim().toLowerCase()) return true;
+      return false;
+    });
+    return deduplicateOrders(userOrders);
+  }, [orders, myOrderIds, currentUser]);
 
   // Persist orders to storage for instant multi-tab & session sync
   useEffect(() => {
@@ -205,6 +361,81 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Reviews
   const [reviews, setReviews] = useState<CustomerReview[]>(INITIAL_REVIEWS);
+
+  // Complaints & Rotten Produce Replacement
+  const [complaints, setComplaints] = useState<QualityComplaint[]>(() => {
+    try {
+      const saved = localStorage.getItem('farmfresh_complaints');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return [
+      {
+        id: 'comp_1',
+        ticketNumber: 'REP-1021',
+        orderNumber: 'ORD-8921',
+        customerName: 'Swaroop Pawar',
+        customerPhone: '+91 98221 00987',
+        societyName: 'Greenwoods Palms Residency',
+        flatWing: 'Tower B, Flat 604',
+        produceName: 'Country Tomatoes',
+        issueType: 'rotten_spoiled',
+        affectedQty: '500g',
+        description: '2 tomatoes had skin splits and fermentation smell upon morning box opening.',
+        preferredAction: 'replacement_tomorrow',
+        status: 'replacement_scheduled',
+        photoUrl: 'https://images.unsplash.com/photo-1592924357228-91a4daadcfea?w=400&auto=format&fit=crop&q=80',
+        createdAt: 'Today, 07:15 AM',
+        farmerNote: 'Packed freshly harvested replacement basket for tomorrow morning delivery.',
+      },
+      {
+        id: 'comp_2',
+        ticketNumber: 'REP-1018',
+        orderNumber: 'ORD-8915',
+        customerName: 'Ananya Deshmukh',
+        customerPhone: '+91 98220 11223',
+        societyName: 'Sky High Heights',
+        flatWing: 'A-Wing, Flat 1202',
+        produceName: 'Hydroponic Spinach',
+        issueType: 'damaged_transit',
+        affectedQty: '250g bunch',
+        description: 'Leaves were bruised under heavy crate during gate transfer.',
+        preferredAction: 'refund_credit',
+        status: 'refunded',
+        createdAt: 'Yesterday',
+        farmerNote: 'Credited ₹45 to flat bill.',
+      }
+    ];
+  });
+
+  const [isComplaintModalOpen, setIsComplaintModalOpen] = useState(false);
+  const [complaintPreFill, setComplaintPreFill] = useState<{
+    orderId?: string;
+    orderNumber?: string;
+    produceName?: string;
+    customerName?: string;
+    customerPhone?: string;
+    societyName?: string;
+    flatWing?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('farmfresh_complaints', JSON.stringify(complaints));
+    } catch {}
+  }, [complaints]);
+
+  const openComplaintModal = (prefill?: {
+    orderId?: string;
+    orderNumber?: string;
+    produceName?: string;
+    customerName?: string;
+    customerPhone?: string;
+    societyName?: string;
+    flatWing?: string;
+  } | null) => {
+    setComplaintPreFill(prefill || null);
+    setIsComplaintModalOpen(true);
+  };
 
   // Notifications
   const [notifications, setNotifications] = useState<AppNotification[]>([
@@ -291,102 +522,190 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, []);
 
-  // Server-Sent Events (SSE) live updates
+  // Server-Sent Events (SSE) live updates with resilient reconnect
   useEffect(() => {
     let eventSource: EventSource | null = null;
-    try {
-      eventSource = new EventSource('/api/events');
+    let reconnectTimer: NodeJS.Timeout | null = null;
 
-      eventSource.addEventListener('produce_updated', (e: MessageEvent) => {
-        const payload = JSON.parse(e.data);
-        if (payload.produce) {
-          setProduceList(prev => {
-            const idx = prev.findIndex(p => p.id === payload.produce.id);
-            if (idx !== -1) {
-              const updated = [...prev];
-              updated[idx] = payload.produce;
-              return updated;
+    const connectSSE = () => {
+      try {
+        eventSource = new EventSource('/api/events');
+
+        eventSource.addEventListener('produce_updated', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.type === 'batch_update') {
+            fetch('/api/produce').then(r => r.json()).then(d => {
+              if (d?.produce) setProduceList(d.produce);
+            }).catch(() => {});
+          } else if (payload.produce) {
+            setProduceList(prev => {
+              const idx = prev.findIndex(p => p.id === payload.produce.id);
+              if (idx !== -1) {
+                const updated = [...prev];
+                updated[idx] = payload.produce;
+                return updated;
+              }
+              return [payload.produce, ...prev];
+            });
+          }
+        });
+
+        eventSource.addEventListener('lot_created', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.lot) {
+            setLotsList(prev => [payload.lot, ...prev]);
+          }
+        });
+
+        eventSource.addEventListener('society_updated', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.society) {
+            setSocieties(prev => prev.map(s => s.id === payload.society.id ? payload.society : s));
+            if (currentSociety.id === payload.society.id) {
+              setCurrentSociety(payload.society);
             }
-            return [payload.produce, ...prev];
-          });
-        }
-      });
-
-      eventSource.addEventListener('lot_created', (e: MessageEvent) => {
-        const payload = JSON.parse(e.data);
-        if (payload.lot) {
-          setLotsList(prev => [payload.lot, ...prev]);
-        }
-      });
-
-      eventSource.addEventListener('society_updated', (e: MessageEvent) => {
-        const payload = JSON.parse(e.data);
-        if (payload.society) {
-          setSocieties(prev => prev.map(s => s.id === payload.society.id ? payload.society : s));
-          if (currentSociety.id === payload.society.id) {
-            setCurrentSociety(payload.society);
           }
-        }
-      });
+        });
 
-      eventSource.addEventListener('order_placed', (e: MessageEvent) => {
-        const payload = JSON.parse(e.data);
-        if (payload.order) {
-          setOrders(prev => {
-            if (prev.some(o => o.id === payload.order.id)) return prev;
-            return [payload.order, ...prev];
-          });
-        }
-      });
-
-      eventSource.addEventListener('order_status_changed', (e: MessageEvent) => {
-        const payload = JSON.parse(e.data);
-        if (payload.order) {
-          setOrders(prev => prev.map(o => o.id === payload.order.id ? payload.order : o));
-          if (activeTrackingOrder?.id === payload.order.id) {
-            setActiveTrackingOrder(payload.order);
+        eventSource.addEventListener('order_placed', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.order) {
+            setOrders(prev => upsertOrderInList(prev, payload.order));
           }
-        }
-      });
+        });
 
-      eventSource.addEventListener('notification', (e: MessageEvent) => {
-        const payload = JSON.parse(e.data);
-        addNotification(payload.title, payload.message, payload.type, payload.orderId);
-      });
-    } catch (err) {
-      console.warn('SSE EventSource setup notice:', err);
-    }
+        eventSource.addEventListener('order_status_changed', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.order) {
+            setOrders(prev => upsertOrderInList(prev, payload.order));
+            if (activeTrackingOrder?.id === payload.order.id) {
+              setActiveTrackingOrder(payload.order);
+            }
+          }
+        });
+
+        eventSource.addEventListener('orders_cleared', () => {
+          setOrders([]);
+          setMyOrderIds([]);
+          setActiveTrackingOrder(null);
+          localStorage.removeItem('farmfresh_orders');
+          localStorage.removeItem('farmfresh_my_order_ids');
+        });
+
+        eventSource.addEventListener('orders_reset', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.orders && Array.isArray(payload.orders)) {
+            setOrders(payload.orders);
+            setMyOrderIds(['ord_1001']);
+            localStorage.setItem('farmfresh_orders', JSON.stringify(payload.orders));
+            localStorage.setItem('farmfresh_my_order_ids', JSON.stringify(['ord_1001']));
+          }
+        });
+
+        eventSource.addEventListener('order_deleted', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.orderId) {
+            setOrders(prev => prev.filter(o => o.id !== payload.orderId));
+            setMyOrderIds(prev => prev.filter(id => id !== payload.orderId));
+            setActiveTrackingOrder(curr => curr?.id === payload.orderId ? null : curr);
+          }
+        });
+
+        eventSource.addEventListener('complaint_created', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.complaint) {
+            setComplaints(prev => [payload.complaint, ...prev.filter(c => c.id !== payload.complaint.id)]);
+          }
+        });
+
+        eventSource.addEventListener('complaint_updated', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.complaint) {
+            setComplaints(prev => prev.map(c => c.id === payload.complaint.id ? payload.complaint : c));
+          }
+        });
+
+        eventSource.addEventListener('complaints_cleared', () => {
+          setComplaints([]);
+          localStorage.removeItem('farmfresh_complaints');
+        });
+
+        eventSource.addEventListener('settings_updated', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          if (payload.settings) {
+            setStoreSettings(prev => ({ ...prev, ...payload.settings }));
+          }
+        });
+
+        eventSource.addEventListener('database_restored', () => {
+          loadData();
+          addNotification('Database Restored', 'App data refreshed from cloud snapshot.', 'system');
+        });
+
+        eventSource.addEventListener('notification', (e: MessageEvent) => {
+          const payload = JSON.parse(e.data);
+          addNotification(payload.title, payload.message, payload.type, payload.orderId);
+        });
+
+        eventSource.onerror = () => {
+          if (eventSource) eventSource.close();
+          // Exponential backoff reconnect
+          if (!reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              connectSSE();
+            }, 3000);
+          }
+        };
+      } catch (err) {
+        console.warn('SSE EventSource setup notice:', err);
+      }
+    };
+
+    connectSSE();
 
     return () => {
       if (eventSource) eventSource.close();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
     };
   }, [currentSociety.id, activeTrackingOrder?.id]);
 
-  // Initial fetch from backend
-  useEffect(() => {
-    async function loadData() {
-      try {
-        const [prodRes, socRes, lotRes, ordRes] = await Promise.all([
-          fetch('/api/produce').then(r => r.json()),
-          fetch('/api/societies').then(r => r.json()),
-          fetch('/api/lots').then(r => r.json()),
-          fetch('/api/orders').then(r => r.json()),
-        ]);
+  // Initial fetch from backend with fallback
+  const loadData = useCallback(async () => {
+    try {
+      const [prodRes, socRes, lotRes, ordRes, compRes, setRes] = await Promise.all([
+        fetch('/api/produce').then(r => r.json()).catch(() => null),
+        fetch('/api/societies').then(r => r.json()).catch(() => null),
+        fetch('/api/lots').then(r => r.json()).catch(() => null),
+        fetch('/api/orders').then(r => r.json()).catch(() => null),
+        fetch('/api/complaints').then(r => r.json()).catch(() => null),
+        fetch('/api/settings').then(r => r.json()).catch(() => null),
+      ]);
 
-        if (prodRes?.produce) setProduceList(prodRes.produce);
-        if (socRes?.societies) {
-          setSocieties(socRes.societies);
-          const matched = socRes.societies.find((s: HousingSociety) => s.id === currentSociety.id);
-          if (matched) setCurrentSociety(matched);
-        }
-        if (lotRes?.lots) setLotsList(lotRes.lots);
-        if (ordRes?.orders) setOrders(ordRes.orders);
-      } catch (err) {
-        console.warn('Initial fetch using local cache:', err);
+      if (prodRes?.produce) setProduceList(prodRes.produce);
+      if (socRes?.societies) {
+        setSocieties(socRes.societies);
+        const matched = socRes.societies.find((s: HousingSociety) => s.id === currentSociety.id);
+        if (matched) setCurrentSociety(matched);
       }
+      if (lotRes?.lots) setLotsList(lotRes.lots);
+      if (ordRes?.orders && Array.isArray(ordRes.orders)) {
+        setOrders(prev => deduplicateOrders([...ordRes.orders, ...prev]));
+      }
+      if (compRes?.complaints && Array.isArray(compRes.complaints)) {
+        setComplaints(compRes.complaints);
+      }
+      if (setRes?.settings) {
+        setStoreSettings(prev => ({ ...prev, ...setRes.settings }));
+      }
+    } catch (err) {
+      console.warn('Initial fetch using local cache:', err);
     }
+  }, [currentSociety.id]);
+
+  useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
   // Notifications handler
   const addNotification = useCallback((title: string, message: string, type: AppNotification['type'] = 'system', orderId?: string) => {
@@ -412,6 +731,60 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const clearNotifications = () => {
     setNotifications([]);
   };
+
+  // Storefront & App Customization (Farmer Settings)
+  const [storeSettings, setStoreSettings] = useState<StoreSettings>(() => {
+    try {
+      const saved = localStorage.getItem('farmfresh_store_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.appName === 'Harvester' || parsed.appName === 'FarmFresh' || !parsed.appName) {
+          parsed.appName = 'FreshFarma';
+        }
+        if (parsed.heroBadgeText && (parsed.heroBadgeText.includes('Same-Day') || parsed.heroBadgeText.includes('same day'))) {
+          parsed.heroBadgeText = 'Direct Society Delivery';
+        }
+        if (parsed.morningSlotTitle && parsed.morningSlotTitle.includes('Morning Fresh')) {
+          parsed.morningSlotTitle = 'Morning Slot';
+        }
+        return { ...DEFAULT_STORE_SETTINGS, ...parsed };
+      }
+      return DEFAULT_STORE_SETTINGS;
+    } catch {
+      return DEFAULT_STORE_SETTINGS;
+    }
+  });
+
+  const updateStoreSettings = useCallback((updates: Partial<StoreSettings>) => {
+    setStoreSettings(prev => {
+      const next = { ...prev, ...updates };
+      try {
+        localStorage.setItem('farmfresh_store_settings', JSON.stringify(next));
+      } catch (err) {
+        console.warn('Failed to save settings:', err);
+      }
+      fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(next),
+      }).catch(() => {});
+      return next;
+    });
+    addNotification('Storefront Settings Saved', 'App name, farm details, address, and timings updated across the entire storefront.', 'system');
+  }, [addNotification]);
+
+  const resetStoreSettings = useCallback(() => {
+    setStoreSettings(DEFAULT_STORE_SETTINGS);
+    try {
+      localStorage.setItem('farmfresh_store_settings', JSON.stringify(DEFAULT_STORE_SETTINGS));
+    } catch {}
+    fetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(DEFAULT_STORE_SETTINGS),
+    }).catch(() => {});
+    addNotification('Settings Reset', 'Storefront configuration restored to factory defaults.', 'system');
+  }, [addNotification]);
 
   // Cart operations
   const addToCart = (produce: ProduceItem, quantity = 1) => {
@@ -446,9 +819,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const clearCart = () => setCart([]);
 
   const cartSubtotal = cart.reduce((sum, item) => sum + item.produce.pricePerUnit * item.quantity, 0);
-  const societyDiscountPercent = currentSociety.currentDiscountPercent || 0;
+  const societyDiscountPercent = currentSociety?.currentDiscountPercent || 0;
   const societyDiscountAmount = Math.round((cartSubtotal * societyDiscountPercent) / 100);
-  const deliveryFee = cartSubtotal > 150 ? 0 : 25;
+  const deliveryFee = cartSubtotal === 0 ? 0 : (cartSubtotal >= (storeSettings.freeDeliveryThreshold ?? 199) ? 0 : (storeSettings.deliveryFee ?? 0));
   const cartTotal = Math.max(0, cartSubtotal - societyDiscountAmount + deliveryFee);
 
   const [isSyncing, setIsSyncing] = useState(false);
@@ -496,6 +869,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateProduceStock = async (id: string, newStock: number) => {
     setProduceList(prev => prev.map(p => (p.id === id ? { ...p, currentStockKg: newStock } : p)));
     addNotification('Stock Updated', `Lot inventory adjusted to ${newStock} kg.`, 'system');
+    try {
+      await fetch(`/api/produce/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentStockKg: newStock }),
+      });
+    } catch (err) {
+      console.warn('Produce stock sync error:', err);
+    }
   };
 
   const toggleSubscriptionPause = async (id: string) => {
@@ -591,18 +973,30 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       try {
         const res = await fetch('/api/orders', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 
+            'Content-Type': 'application/json',
+            'Idempotency-Key': newOrder.id,
+          },
           body: JSON.stringify(newOrder),
         });
+        if (res.status === 409) {
+          const errData = await res.json();
+          addNotification('Stock Exceeded', errData.error || 'Produce stock ran out during high traffic.', 'system');
+          throw new Error(errData.error || 'Insufficient stock');
+        }
         const data = await res.json();
         if (data.order) {
-          setOrders(prev => [data.order, ...prev]);
+          setOrders(prev => upsertOrderInList(prev, data.order));
+          setMyOrderIds(prev => Array.from(new Set([data.order.id, ...prev])));
           clearCart();
           playNotificationChime();
           addNotification('Order Placed Successfully', `Order #${newOrder.orderNumber} sent directly to Farmer section!`, 'order');
           return data.order;
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (err.message && err.message.includes('Insufficient stock')) {
+          throw err;
+        }
         console.warn('Network error placing order online, falling back to local queue:', err);
       }
     }
@@ -612,7 +1006,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ...prev,
       { id: `act_${Date.now()}`, type: 'CREATE_ORDER', payload: newOrder, timestamp: Date.now() },
     ]);
-    setOrders(prev => [newOrder, ...prev]);
+    setOrders(prev => upsertOrderInList(prev, newOrder));
+    setMyOrderIds(prev => Array.from(new Set([newOrder.id, ...prev])));
     clearCart();
     playNotificationChime();
     addNotification('Order Placed Successfully', `Order #${newOrder.orderNumber} placed for ${newOrder.societyName} (${newOrder.flatWing}).`, 'order');
@@ -692,6 +1087,89 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     );
   };
 
+  // Delete a single order permanently
+  const deleteOrder = async (orderId: string): Promise<void> => {
+    setOrders(prev => prev.filter(o => o.id !== orderId));
+    setMyOrderIds(prev => prev.filter(id => id !== orderId));
+    if (activeTrackingOrder?.id === orderId) {
+      setActiveTrackingOrder(null);
+    }
+    try {
+      await fetch(`/api/orders/${orderId}`, { method: 'DELETE' });
+    } catch (err) {
+      console.warn('Backend order delete error:', err);
+    }
+    addNotification('Order Deleted', `Order ${orderId} was permanently deleted.`, 'system');
+  };
+
+  // Erase all orders completely
+  const eraseAllOrders = async (): Promise<void> => {
+    setOrders([]);
+    setMyOrderIds([]);
+    setActiveTrackingOrder(null);
+    localStorage.removeItem('farmfresh_orders');
+    localStorage.removeItem('farmfresh_my_order_ids');
+    try {
+      await fetch('/api/orders', { method: 'DELETE' });
+    } catch (err) {
+      console.warn('Backend orders clear error:', err);
+    }
+    addNotification('Orders Erased', 'All society and resident orders have been cleared.', 'system');
+  };
+
+  // Reset orders back to clean demo dataset
+  const resetDemoOrders = async (): Promise<void> => {
+    setOrders(INITIAL_ORDERS);
+    setMyOrderIds(['ord_1001']);
+    localStorage.setItem('farmfresh_orders', JSON.stringify(INITIAL_ORDERS));
+    localStorage.setItem('farmfresh_my_order_ids', JSON.stringify(['ord_1001']));
+    try {
+      await fetch('/api/orders/reset', { method: 'POST' });
+    } catch (err) {
+      console.warn('Backend orders reset error:', err);
+    }
+    addNotification('Orders Reset', 'Sample demo orders have been restored.', 'system');
+  };
+
+  // Erase all rotten produce and customer complaints
+  const eraseAllComplaints = async (): Promise<void> => {
+    setComplaints([]);
+    localStorage.removeItem('farmfresh_complaints');
+    try {
+      await fetch('/api/complaints', { method: 'DELETE' });
+    } catch (err) {
+      console.warn('Backend complaints clear error:', err);
+    }
+    addNotification('Complaints Cleared', 'All customer quality complaints have been erased.', 'system');
+  };
+
+  // Reset produce inventory and harvest lots to default
+  const resetProduceInventory = async (): Promise<void> => {
+    setProduceList(INITIAL_PRODUCE);
+    setLotsList(INITIAL_LOTS);
+    localStorage.removeItem('farmfresh_produce_list');
+    addNotification('Inventory Restored', 'All produce and lots restored to fresh morning harvest stock.', 'system');
+  };
+
+  // Factory reset everything across the app
+  const eraseAllAppData = async (): Promise<void> => {
+    await eraseAllOrders();
+    await eraseAllComplaints();
+    clearCart();
+    resetStoreSettings();
+    clearNotifications();
+    setSubscriptions(INITIAL_SUBSCRIPTIONS);
+    setProduceList(INITIAL_PRODUCE);
+    setLotsList(INITIAL_LOTS);
+    localStorage.removeItem('farmfresh_cart');
+    localStorage.removeItem('farmfresh_orders');
+    localStorage.removeItem('farmfresh_my_order_ids');
+    localStorage.removeItem('farmfresh_complaints');
+    localStorage.removeItem('farmfresh_store_settings');
+    localStorage.removeItem('farmfresh_offline_queue');
+    addNotification('Factory Reset Completed', 'All store data, active orders, and settings restored to clean defaults.', 'system');
+  };
+
   // Add new harvest lot
   const addNewLot = async (lotData: Partial<HarvestLot>): Promise<HarvestLot> => {
     const newLot: HarvestLot = {
@@ -705,7 +1183,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       remainingStockKg: lotData.initialStockKg || 50,
       unitPrice: lotData.unitPrice || 40,
       farmName: lotData.farmName || 'Sahyadri Agro Collective',
-      farmLocation: lotData.farmLocation || 'Narayangaon Farm, Junnar (62 km)',
+      farmLocation: lotData.farmLocation || 'Narayangaon Farm, Junnar',
       qualityScore: 98,
       status: 'active',
       qrVerificationCode: `QR-VERIFY-${lotData.lotNumber || Date.now()}`,
@@ -796,10 +1274,74 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addNotification('Review Published', 'Thank you! Your feedback helps local farmers improve harvests.', 'deal');
   };
 
+  // Complaints & Rotten Produce Replacement
+  const addComplaint = async (complaintData: Partial<QualityComplaint>): Promise<QualityComplaint> => {
+    const ticketNo = `REP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const newComplaint: QualityComplaint = {
+      id: `comp_${Date.now()}`,
+      ticketNumber: ticketNo,
+      customerName: complaintData.customerName || currentUser.name,
+      customerPhone: complaintData.customerPhone || currentUser.phone,
+      societyName: complaintData.societyName || currentSociety.name,
+      flatWing: complaintData.flatWing || currentUser.flatWing,
+      produceName: complaintData.produceName || 'Fresh Item',
+      issueType: complaintData.issueType || 'rotten_spoiled',
+      affectedQty: complaintData.affectedQty || '500g',
+      description: complaintData.description || 'Defective item',
+      preferredAction: complaintData.preferredAction || 'replacement_tomorrow',
+      status: complaintData.preferredAction === 'replacement_tomorrow' ? 'replacement_scheduled' : 'pending',
+      photoUrl: complaintData.photoUrl,
+      createdAt: 'Just now',
+      ...complaintData,
+    };
+
+    setComplaints(prev => [newComplaint, ...prev]);
+    try {
+      await fetch('/api/complaints', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newComplaint),
+      });
+    } catch (err) {
+      console.warn('Backend complaint sync error:', err);
+    }
+    return newComplaint;
+  };
+
+  const updateComplaintStatus = async (
+    id: string, 
+    status: QualityComplaint['status'], 
+    farmerNote?: string
+  ) => {
+    setComplaints(prev => prev.map(c => {
+      if (c.id === id) {
+        return {
+          ...c,
+          status,
+          farmerNote: farmerNote !== undefined ? farmerNote : c.farmerNote,
+        };
+      }
+      return c;
+    }));
+    try {
+      await fetch(`/api/complaints/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, farmerNote }),
+      });
+    } catch (err) {
+      console.warn('Backend complaint update error:', err);
+    }
+    addNotification(
+      'Quality Ticket Updated',
+      `Complaint status updated to "${status.replace('_', ' ')}".`,
+      'system'
+    );
+  };
+
   // Farmer Security Handlers
   const unlockFarmerWithPasscode = (code: string): boolean => {
-    // Default passcode is '1234'
-    if (code.trim() === '1234') {
+    if (code.trim() === farmerPasscode) {
       setIsFarmerAuthenticated(true);
       sessionStorage.setItem('farmfresh_farmer_auth', 'true');
       setCurrentUser(prev => ({
@@ -916,6 +1458,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   return (
     <AppContext.Provider
       value={{
+        storeSettings,
+        updateStoreSettings,
+        resetStoreSettings,
+
         language,
         setLanguage,
         t,
@@ -934,10 +1480,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         isFarmerAuthenticated,
         isFarmerAuthModalOpen,
         setIsFarmerAuthModalOpen,
+        farmerPasscode,
+        changeFarmerPasscode,
         unlockFarmerWithPasscode,
         unlockFarmerWithBiometrics,
         lockFarmer,
         attemptAccessFarmer,
+        farmerDashboardTab,
+        setFarmerDashboardTab,
 
         societies,
         currentSociety,
@@ -971,8 +1521,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         deleteSubscription,
 
         orders,
+        customerOrders,
+        myOrderIds,
         createOrder,
         updateOrderStatus,
+        deleteOrder,
+        eraseAllOrders,
+        resetDemoOrders,
+        eraseAllComplaints,
+        resetProduceInventory,
+        eraseAllAppData,
         settleOrderBill,
         settleSocietyOrders,
         activeTrackingOrder,
@@ -980,6 +1538,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
         reviews,
         addReview,
+
+        complaints,
+        isComplaintModalOpen,
+        setIsComplaintModalOpen,
+        complaintPreFill,
+        openComplaintModal,
+        addComplaint,
+        updateComplaintStatus,
 
         notifications,
         unreadNotificationCount,

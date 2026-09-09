@@ -20,7 +20,9 @@ import {
   Store,
   Boxes,
   Truck,
-  Layers
+  Layers,
+  AlertCircle,
+  Package
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SUPPORTED_LANGUAGES, LanguageCode } from '../i18n/translations';
@@ -56,18 +58,22 @@ export const Navbar: React.FC<NavbarProps> = ({
     setSelectedSlot,
     cart,
     setIsCartDrawerOpen,
+    openComplaintModal,
     unreadNotificationCount,
     notifications,
     markNotificationsAsRead,
     clearNotifications,
     setIsAuthModalOpen,
     logout,
+    storeSettings,
+    customerOrders,
   } = useApp();
 
   const [isSocietyMenuOpen, setIsSocietyMenuOpen] = useState(false);
   const [isLangMenuOpen, setIsLangMenuOpen] = useState(false);
   const [isNotifMenuOpen, setIsNotifMenuOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const [isAnnouncementDismissed, setIsAnnouncementDismissed] = useState(false);
 
   const cartItemsCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
@@ -105,35 +111,26 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-[#DCDCD2] dark:border-[#33332E] bg-white/95 dark:bg-[#242422]/95 backdrop-blur-md transition-colors">
-      {/* Top Bar: Same-Day Harvest Guarantee & Society Details */}
-      <div className="bg-[#2D2D2A] text-[#F5F5F0] text-xs py-1.5 px-4 border-b border-[#3D3D38]">
-        <div className="max-w-7xl mx-auto flex items-center justify-between flex-wrap gap-2">
-          
-          <div className="flex items-center gap-2 font-medium">
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#8C4E34] text-white tracking-wide uppercase whitespace-nowrap shrink-0">
-              ⚡ {t('same_day_delivery')}
+      
+      {/* Dynamic Announcement Ticker (Configured by Farmer) */}
+      {storeSettings?.showAnnouncement && storeSettings?.announcementBanner && !isAnnouncementDismissed && (
+        <div className="bg-[#8C4E34] text-white text-[11px] sm:text-xs py-1 px-3 sm:px-4 flex items-center justify-between border-b border-[#733F2B] transition-all">
+          <div className="max-w-7xl mx-auto flex items-center justify-between w-full gap-2">
+            <span className="font-semibold truncate">
+              {storeSettings.announcementBanner}
             </span>
-            <span className="text-[#5A5A40] hidden sm:inline">•</span>
-            <span className="text-[#F5F5F0]/90 flex items-center gap-1 font-semibold text-xs truncate max-w-[200px] sm:max-w-none">
-              <MapPin className="w-3 h-3 text-[#8C4E34] shrink-0" />
-              <span className="truncate">{currentSociety?.name || 'Housing Society'}</span>
-            </span>
+            <button
+              type="button"
+              onClick={() => setIsAnnouncementDismissed(true)}
+              className="text-white/80 hover:text-white text-xs px-1.5 font-bold shrink-0"
+              title="Dismiss announcement"
+            >
+              ✕
+            </button>
           </div>
-
-          <div className="flex items-center gap-2.5 text-xs">
-            <div className="flex items-center gap-1.5 text-[#F5F5F0] font-semibold bg-[#5A5A40]/60 px-2.5 py-0.5 rounded-full border border-[#5A5A40] whitespace-nowrap">
-              <Clock className="w-3 h-3 text-[#C5C5B5] shrink-0" />
-              <span>{selectedSlot?.label || 'Morning Fresh'}: {selectedSlot?.timeRange || '06:30 AM - 08:30 AM'}</span>
-            </div>
-
-            <div className="hidden lg:flex items-center gap-1 text-[#F5F5F0]/70 text-[11px] whitespace-nowrap">
-              <ShieldCheck className="w-3 h-3 text-[#8C4E34] shrink-0" />
-              <span>{t('zero_middlemen')}</span>
-            </div>
-          </div>
-
         </div>
-      </div>
+      )}
+
 
       {/* Main Navbar */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -145,23 +142,23 @@ export const Navbar: React.FC<NavbarProps> = ({
               className="flex items-center gap-2 cursor-pointer select-none" 
               onClick={() => handleSectionSwitch('resident')}
             >
-              <div className="w-8 h-8 rounded-lg bg-[#5A5A40] flex items-center justify-center text-white font-bold text-sm shadow-xs shrink-0">
-                H
+              <div className="w-8 h-8 rounded-lg bg-[#5A5A40] flex items-center justify-center text-white font-bold text-sm shadow-xs shrink-0 font-serif">
+                {(storeSettings?.appName || 'H').charAt(0)}
               </div>
               <div className="flex flex-col">
                 <div className="flex items-center gap-1.5">
                   <span className="font-serif font-bold text-xl tracking-tight text-[#2D2D2A] dark:text-white whitespace-nowrap">
-                    {t('brand_name')}<span className="text-[#8C4E34]">.</span>
+                    {storeSettings?.appName || t('brand_name')}<span className="text-[#8C4E34]">.</span>
                   </span>
                 </div>
-                <span className="text-[10px] text-[#2D2D2A]/60 dark:text-zinc-400 font-medium hidden md:inline truncate max-w-[170px]">
-                  {t('brand_tagline')}
+                <span className="text-[10px] text-[#2D2D2A]/60 dark:text-zinc-400 font-medium hidden md:inline truncate max-w-[200px]">
+                  {storeSettings?.appTagline || t('brand_tagline')}
                 </span>
               </div>
             </div>
 
             {/* TWO-SECTION TOGGLE PILL (Resident vs Farmer) */}
-            <div className="hidden sm:flex items-center bg-[#EAEAE0] dark:bg-[#2D2D2A] p-1 rounded-xl border border-[#DCDCD2] dark:border-[#3D3D38] ml-2">
+            <div className="hidden md:flex items-center bg-[#EAEAE0] dark:bg-[#2D2D2A] p-1 rounded-xl border border-[#DCDCD2] dark:border-[#3D3D38] ml-2 shrink-0">
               <button
                 type="button"
                 onClick={() => handleSectionSwitch('resident')}
@@ -319,7 +316,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
 
             {/* Language Selector Dropdown */}
-            <div className="relative">
+            <div className="relative hidden md:block">
               <button
                 id="lang-dropdown-btn"
                 onClick={() => setIsLangMenuOpen(!isLangMenuOpen)}
@@ -361,7 +358,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               id="theme-toggle-btn"
               onClick={toggleDarkMode}
-              className="p-2 rounded-xl text-[#2D2D2A] dark:text-zinc-300 hover:bg-[#EAEAE0] dark:hover:bg-[#33332E] border border-[#DCDCD2] dark:border-[#3D3D38] transition shrink-0"
+              className="hidden sm:flex p-2 rounded-xl text-[#2D2D2A] dark:text-zinc-300 hover:bg-[#EAEAE0] dark:hover:bg-[#33332E] border border-[#DCDCD2] dark:border-[#3D3D38] transition shrink-0"
               title={isDarkMode ? t('light_mode') : t('dark_mode')}
             >
               {isDarkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-[#5A5A40]" />}
@@ -426,20 +423,62 @@ export const Navbar: React.FC<NavbarProps> = ({
               )}
             </div>
 
+            {/* Farmer Terminal / Login Button */}
+            {!isFarmerActive && (
+              <button
+                type="button"
+                id="farmer-section-btn"
+                onClick={() => handleSectionSwitch('farmer')}
+                className="hidden sm:flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-[#8C4E34]/30 bg-[#8C4E34]/10 hover:bg-[#8C4E34]/20 text-[#8C4E34] dark:text-[#E8A58D] font-bold text-xs transition whitespace-nowrap shrink-0"
+                title="Farmer & Admin Login / Terminal"
+              >
+                <Tractor className="w-4 h-4 shrink-0" />
+                <span className="hidden md:inline">{t('farmer_section')}</span>
+                <span className="md:hidden">Farmer</span>
+                {isFarmerAuthenticated ? (
+                  <Unlock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+              </button>
+            )}
+
+            {/* Report Rotten Item Button (Resident Mode) */}
+            {!isFarmerActive && (
+              <button
+                id="report-rotten-navbar-btn"
+                onClick={() => openComplaintModal()}
+                className="hidden lg:flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#8C4E34]/30 hover:bg-[#8C4E34]/10 text-[#8C4E34] text-xs font-bold transition whitespace-nowrap shrink-0"
+                title="Report rotten item / Request replacement"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>Report Rotten</span>
+              </button>
+            )}
+
             {/* Cart Drawer Trigger (Only shown in Resident mode) */}
             {!isFarmerActive && (
               <button
                 id="cart-drawer-trigger"
                 onClick={() => setIsCartDrawerOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#5A5A40] hover:bg-[#484833] text-white font-bold text-xs shadow-xs transition active:scale-95 whitespace-nowrap shrink-0"
+                className={`flex items-center gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl transition-all duration-200 active:scale-95 whitespace-nowrap shrink-0 shadow-md ${
+                  cartItemsCount > 0
+                    ? 'bg-[#5A5A40] hover:bg-[#484833] text-white ring-2 ring-[#8C4E34]/60'
+                    : 'bg-[#5A5A40] hover:bg-[#484833] text-white ring-1 ring-[#5A5A40]/30'
+                }`}
+                title="Open Shopping Cart"
               >
-                <ShoppingCart className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">{t('cart')}</span>
-                {cartItemsCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-[#8C4E34] text-white text-[10px] font-extrabold shrink-0">
-                    {cartItemsCount}
-                  </span>
-                )}
+                <div className="relative flex items-center justify-center">
+                  <ShoppingCart className="w-5 h-5 sm:w-5.5 sm:h-5.5 stroke-[2.2] shrink-0" />
+                  {cartItemsCount > 0 && (
+                    <span className="absolute -top-2 -right-2.5 min-w-[19px] h-[19px] px-1 rounded-full bg-[#8C4E34] border-2 border-white dark:border-[#242422] text-white text-[10px] font-black flex items-center justify-center shadow-xs animate-pulse">
+                      {cartItemsCount}
+                    </span>
+                  )}
+                </div>
+                <span className="font-serif font-bold text-xs sm:text-sm tracking-tight hidden xs:inline">
+                  {t('cart')}
+                </span>
               </button>
             )}
 
@@ -522,6 +561,33 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </div>
                   </div>
 
+                  {/* Mobile Quick Settings: Theme & Language */}
+                  <div className="md:hidden pt-2 pb-1 border-t border-[#DCDCD2] dark:border-[#3D3D38] space-y-2">
+                    <div className="flex items-center justify-between px-2 text-xs">
+                      <span className="text-[#707068] dark:text-zinc-400 font-medium">Theme</span>
+                      <button
+                        onClick={toggleDarkMode}
+                        className="px-2.5 py-1 rounded-lg bg-[#EAEAE0] dark:bg-[#3D3D38] text-xs font-bold flex items-center gap-1.5"
+                      >
+                        {isDarkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-[#5A5A40]" />}
+                        <span>{isDarkMode ? 'Light' : 'Dark'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between px-2 text-xs">
+                      <span className="text-[#707068] dark:text-zinc-400 font-medium">Language</span>
+                      <select
+                        value={language}
+                        onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+                        className="px-2 py-1 rounded-lg bg-[#EAEAE0] dark:bg-[#3D3D38] text-xs font-bold text-[#2D2D2A] dark:text-white border-0"
+                      >
+                        {SUPPORTED_LANGUAGES.map((l) => (
+                          <option key={l.code} value={l.code}>{l.nativeName}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
                   <div className="pt-1.5 border-t border-[#DCDCD2] dark:border-[#3D3D38] flex flex-col gap-1">
                     <button
                       onClick={() => {
@@ -553,48 +619,105 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         </div>
 
-        {/* Mobile Navigation bar */}
-        <div className="flex lg:hidden items-center justify-around py-2 border-t border-[#DCDCD2] dark:border-[#3D3D38] text-xs font-semibold text-[#2D2D2A]/70 dark:text-zinc-300">
+        {/* Mobile Search Bar */}
+        {!isFarmerActive && (
+          <div className="md:hidden px-3.5 py-2 border-t border-[#DCDCD2]/60 dark:border-[#3D3D38]/60 bg-[#F5F5F0]/60 dark:bg-[#1A1A18]/60">
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 shrink-0" />
+              <input
+                id="mobile-produce-search"
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t('search_placeholder') || 'Search fresh vegetables, fruits...'}
+                className="w-full pl-9 pr-7 py-1.5 text-xs rounded-xl bg-white dark:bg-[#1E1E1C] border border-[#DCDCD2] dark:border-[#3D3D38] focus:border-[#5A5A40] text-[#2D2D2A] dark:text-[#F5F5F0] placeholder-zinc-400 focus:outline-none transition shadow-2xs"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 p-0.5"
+                  title="Clear search"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Navigation bar - Strict 4-Col Grid to prevent layout breakage */}
+        <div className="grid grid-cols-4 gap-1 p-1.5 border-t border-[#DCDCD2] dark:border-[#3D3D38] text-xs font-semibold text-[#2D2D2A]/70 dark:text-zinc-300 lg:hidden bg-white/95 dark:bg-[#242422]/95 backdrop-blur-xs">
           {!isFarmerActive ? (
             <>
               <button
                 onClick={() => handleTabClick('catalog')}
-                className={`px-3 py-1 rounded-lg whitespace-nowrap ${activeTab === 'catalog' ? 'bg-[#5A5A40] text-white font-bold' : ''}`}
+                className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition ${
+                  activeTab === 'catalog' 
+                    ? 'bg-[#5A5A40] text-white font-bold shadow-xs' 
+                    : 'hover:bg-[#EAEAE0] dark:hover:bg-[#33332E]'
+                }`}
               >
-                {t('tab_catalog')}
+                <Store className="w-4 h-4 shrink-0" />
+                <span className="text-[10px] leading-tight truncate">{t('tab_catalog')}</span>
               </button>
+
               <button
                 onClick={() => handleTabClick('orders')}
-                className={`px-3 py-1 rounded-lg whitespace-nowrap ${activeTab === 'orders' ? 'bg-[#5A5A40] text-white font-bold' : ''}`}
+                className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition ${
+                  activeTab === 'orders' 
+                    ? 'bg-[#5A5A40] text-white font-bold shadow-xs' 
+                    : 'hover:bg-[#EAEAE0] dark:hover:bg-[#33332E]'
+                }`}
               >
-                {t('tab_orders')}
+                <div className="relative">
+                  <Package className="w-4 h-4 shrink-0" />
+                  {customerOrders.length > 0 && (
+                    <span className="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-1 ring-white dark:ring-[#242422]" />
+                  )}
+                </div>
+                <span className="text-[10px] leading-tight truncate">Orders</span>
               </button>
+
+              <button
+                onClick={() => openComplaintModal()}
+                className="py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[#8C4E34] hover:bg-[#8C4E34]/10 transition"
+                title="Report rotten produce"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span className="text-[10px] leading-tight truncate">Report</span>
+              </button>
+
               <button
                 onClick={() => handleSectionSwitch('farmer')}
-                className="px-3 py-1 rounded-lg flex items-center gap-1 text-[#8C4E34] font-bold whitespace-nowrap"
+                className="py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[#8C4E34] hover:bg-[#8C4E34]/10 transition font-bold"
+                title="Farmer Login & Terminal"
               >
-                <Tractor className="w-3.5 h-3.5 shrink-0" />
-                <span>{t('farmer_section')}</span>
+                <div className="relative">
+                  <Tractor className="w-4 h-4 shrink-0" />
+                  <span className={`absolute -top-1 -right-1.5 w-2 h-2 rounded-full ${isFarmerAuthenticated ? 'bg-emerald-500' : 'bg-amber-500'} ring-1 ring-white dark:ring-[#242422]`} />
+                </div>
+                <span className="text-[10px] leading-tight truncate">Farmer</span>
               </button>
             </>
           ) : (
-            <>
+            <div className="col-span-4 grid grid-cols-2 gap-2">
               <button
                 onClick={() => handleSectionSwitch('resident')}
-                className="px-3 py-1 rounded-lg flex items-center gap-1 bg-[#5A5A40] text-white font-bold whitespace-nowrap"
+                className="py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 bg-[#5A5A40] text-white font-bold text-xs shadow-xs active:scale-95 transition"
               >
-                <Store className="w-3.5 h-3.5 shrink-0" />
+                <Store className="w-4 h-4 shrink-0" />
                 <span>{t('resident_section')}</span>
               </button>
 
               <button
                 onClick={lockFarmer}
-                className="px-3 py-1 rounded-lg flex items-center gap-1 bg-[#8C4E34] text-white font-bold whitespace-nowrap"
+                className="py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 bg-[#8C4E34] text-white font-bold text-xs shadow-xs active:scale-95 transition"
               >
-                <Lock className="w-3 h-3 shrink-0" />
+                <Lock className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('lock_terminal')}</span>
               </button>
-            </>
+            </div>
           )}
         </div>
       </div>

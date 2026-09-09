@@ -26,11 +26,13 @@ export const FarmerAuthModal: React.FC<FarmerAuthModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const { t, unlockFarmerWithPasscode, unlockFarmerWithBiometrics } = useApp();
+  const { t, unlockFarmerWithPasscode, unlockFarmerWithBiometrics, farmerPasscode } = useApp();
   const [pin, setPin] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isBioLoading, setIsBioLoading] = useState(false);
   const [bioSuccessMsg, setBioSuccessMsg] = useState<string | null>(null);
+
+  const targetLength = farmerPasscode ? farmerPasscode.length : 4;
 
   useEffect(() => {
     if (isOpen) {
@@ -43,13 +45,13 @@ export const FarmerAuthModal: React.FC<FarmerAuthModalProps> = ({
   if (!isOpen) return null;
 
   const handleNumClick = (num: string) => {
-    if (pin.length < 4) {
+    if (pin.length < targetLength) {
       const nextPin = pin + num;
       setPin(nextPin);
       setErrorMsg(null);
 
-      // Auto-submit on 4th digit
-      if (nextPin.length === 4) {
+      // Auto-submit when target length reached
+      if (nextPin.length === targetLength) {
         verifyPin(nextPin);
       }
     }
@@ -143,7 +145,7 @@ export const FarmerAuthModal: React.FC<FarmerAuthModalProps> = ({
 
           {/* PIN Dots Display */}
           <div className="flex justify-center items-center gap-3 py-2">
-            {[0, 1, 2, 3].map((index) => (
+            {Array.from({ length: targetLength }).map((_, index) => (
               <div
                 key={index}
                 className={`w-3.5 h-3.5 rounded-full border-2 transition-all duration-200 ${
@@ -170,9 +172,9 @@ export const FarmerAuthModal: React.FC<FarmerAuthModalProps> = ({
             </div>
           )}
 
-          {/* Demo Hint Banner */}
+          {/* Passcode Hint Banner */}
           <div className="text-[10px] bg-[#EAEAE0] dark:bg-[#2D2D2A] text-[#8C4E34] dark:text-[#E8A58D] font-mono py-1 px-2.5 rounded-md inline-block">
-            {t('passcode_hint')}
+            {farmerPasscode === '1234' ? t('passcode_hint') : `Passcode configured (Hint: ${farmerPasscode})`}
           </div>
 
           {/* Numpad */}

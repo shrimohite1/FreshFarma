@@ -1,6 +1,6 @@
 {
-  "name": "FarmFresh - Society Produce Exchange",
-  "description": "Hyperlocal farm-to-table fruits and vegetables platform for housing societies with same-day scheduled delivery, real-time inventory lot management, biometric security, and offline sync.",
+  "name": "FreshFarma",
+  "description": "Direct farm-to-society fresh produce platform connecting local farmers with housing society residents.",
   "requestFramePermissions": ["notifications"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
