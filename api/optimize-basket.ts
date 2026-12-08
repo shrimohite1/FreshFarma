@@ -1,7 +1,14 @@
+/**
+ * Serverless / Express endpoint for autonomous smart basket optimization.
+ * Hardened with PII firewall, payload size guards, schema validation, and offline greedy fallback.
+ * @module api/optimize-basket
+ */
 import { GoogleGenAI } from '@google/genai';
 import type { Request, Response } from 'express';
+import { sanitizePII } from '../src/utils/piiSanitizer';
+import { MAX_REQUEST_PAYLOAD_BYTES } from '../src/constants/appConfig';
 
-interface CatalogItemInput {
+export interface CatalogItemInput {
   id: string;
   name: string;
   category: string;
@@ -11,13 +18,53 @@ interface CatalogItemInput {
   rating: number;
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+/**
+ * Validates request method, content-type, and payload size bounds.
+ * @param req Express request
+ * @returns Error string if invalid, or null if valid
+ */
+export function validateRequestHeaders(req: Request): string | null {
+  if (req.method !== 'POST') {
+    return 'METHOD_NOT_ALLOWED';
+  }
+  const contentType = req.headers['content-type'] || '';
+  if (!contentType.includes('application/json')) {
+    return 'INVALID_CONTENT_TYPE';
+  }
+  const payloadLength = JSON.stringify(req.body || {}).length;
+  if (payloadLength > MAX_REQUEST_PAYLOAD_BYTES) {
+    return 'PAYLOAD_TOO_LARGE';
+  }
+  return null;
 }
 
-function fallbackGreedyIds(catalog: CatalogItemInput[], budgetInr: number): string[] {
+/**
+ * Validates and filters catalog produce items to safe numeric bounds.
+ * @param raw Array of untrusted catalog objects
+ * @returns Clean array of valid CatalogItemInput
+ */
+export function sanitizeCatalog(raw: unknown): CatalogItemInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is CatalogItemInput => {
+      return (
+        typeof item?.id === 'string' &&
+        typeof item?.name === 'string' &&
+        typeof item?.pricePerUnit === 'number' &&
+        item.pricePerUnit > 0 &&
+        item.id.trim().length > 0
+      );
+    })
+    .slice(0, 50);
+}
+
+/**
+ * Computes deterministic zero-waste greedy basket allocation offline.
+ * @param catalog Valid produce catalog items
+ * @param budgetInr Budget cap in INR
+ * @returns Array of selected produce item IDs
+ */
+export function fallbackGreedyIds(catalog: CatalogItemInput[], budgetInr: number): string[] {
   const budgetPaise = Math.max(0, Math.round(budgetInr * 100));
   const sorted = [...catalog]
     .filter((item) => item.currentStockKg > 0 && item.pricePerUnit > 0)
@@ -37,91 +84,99 @@ function fallbackGreedyIds(catalog: CatalogItemInput[], budgetInr: number): stri
 }
 
 /**
- * Serverless / Express endpoint for autonomous smart basket optimization.
- * Uses server-side @google/genai with strict JSON schema and greedy fallback.
+ * Instantiates the GoogleGenAI client if GEMINI_API_KEY is present.
+ * @returns GoogleGenAI instance or null
+ */
+function getGenAI(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+}
+
+/**
+ * Generates prompt contents for Gemini optimization model.
+ * @param budgetInr Rupee budget
+ * @param preference Sanitized user preference
+ * @param catalog Produce catalog
+ * @returns Prompt string
+ */
+function buildOptimizationPrompt(budgetInr: number, preference: string, catalog: CatalogItemInput[]): string {
+  const summary = catalog
+    .filter((c) => c.currentStockKg > 0)
+    .slice(0, 30)
+    .map((c) => `ID: ${c.id} | Name: ${c.name} | Price: ₹${c.pricePerUnit} | ShelfLife: ${c.shelfLifeDays}d | Stock: ${c.currentStockKg}kg`)
+    .join('\n');
+
+  return [
+    'You are FreshFarma Autonomous Spoilage-Shield & Smart Basket Optimizer.',
+    `Budget: ₹${budgetInr} INR`,
+    `User preference: ${preference || 'Balanced weekly essentials with minimal spoilage'}`,
+    'Available Dawn Harvest Candidates:',
+    summary,
+    'Select 3 to 6 items that maximize freshness, prevent farm waste, and stay within budget.',
+    'Respond ONLY with a JSON object containing "selectedIds" (array of valid string IDs) and "rationale" (1 concise sentence).',
+  ].join('\n');
+}
+
+/**
+ * Primary HTTP API route handler for /api/optimize-basket.
+ * @param req Express request
+ * @param res Express response
  */
 export default async function handler(req: Request, res: Response): Promise<void> {
-  if (req.method !== 'POST') {
+  const headerError = validateRequestHeaders(req);
+  if (headerError === 'METHOD_NOT_ALLOWED') {
     res.status(405).json({ success: false, error: 'Method Not Allowed' });
     return;
   }
-
-  const budgetInr = Math.max(50, Math.min(5000, Number(req.body?.budgetInr || 250)));
-  const rawCatalog = Array.isArray(req.body?.catalog) ? (req.body.catalog as CatalogItemInput[]) : [];
-  const preference = typeof req.body?.preference === 'string' ? req.body.preference.slice(0, 200) : '';
-
-  if (rawCatalog.length === 0) {
-    res.status(400).json({ success: false, error: 'Catalog items required' });
+  if (headerError) {
+    res.status(400).json({ success: false, error: 'Bad Request: Invalid format or size' });
     return;
   }
 
-  const ai = getGeminiClient();
+  const catalog = sanitizeCatalog(req.body?.catalog);
+  if (catalog.length === 0) {
+    res.status(400).json({ success: false, error: 'Valid catalog items required' });
+    return;
+  }
+
+  const budgetInr = Math.max(50, Math.min(5000, Number(req.body?.budgetInr) || 250));
+  const rawPref = typeof req.body?.preference === 'string' ? req.body.preference : '';
+  const sanitizedPref = sanitizePII(rawPref, 200).sanitizedText;
+
+  const ai = getGenAI();
   if (!ai) {
-    const selectedIds = fallbackGreedyIds(rawCatalog, budgetInr);
     res.json({
       success: true,
-      selectedIds,
+      selectedIds: fallbackGreedyIds(catalog, budgetInr),
       source: 'local_greedy',
-      rationale: 'Computed via deterministic zero-waste greedy algorithm (offline mode).',
+      rationale: 'Deterministic greedy allocation (offline mode).',
     });
     return;
   }
 
   try {
-    const candidateSummary = rawCatalog
-      .filter((c) => c.currentStockKg > 0)
-      .slice(0, 30)
-      .map((c) => `ID: ${c.id} | Name: ${c.name} | Price: ₹${c.pricePerUnit} | ShelfLife: ${c.shelfLifeDays}d | Stock: ${c.currentStockKg}kg`)
-      .join('\n');
-
-    const prompt = [
-      'You are the FreshFarma Autonomous Spoilage-Shield & Smart Basket Optimizer.',
-      `Budget: ₹${budgetInr} INR`,
-      `User preference: ${preference || 'Balanced weekly essentials with minimal spoilage'}`,
-      'Available Dawn Harvest Candidates:',
-      candidateSummary,
-      'Select 3 to 6 items that maximize freshness, prevent farm waste, and stay within budget.',
-      'Respond ONLY with a JSON object containing "selectedIds" (array of valid string IDs) and "rationale" (1 concise sentence).',
-    ].join('\n');
-
-    const response = await ai.models.generateContent({
+    const prompt = buildOptimizationPrompt(budgetInr, sanitizedPref, catalog);
+    const result = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
       contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-      },
+      config: { responseMimeType: 'application/json' },
     });
-
-    const parsed = JSON.parse(response.text || '{}') as { selectedIds?: string[]; rationale?: string };
-    const validIds = Array.isArray(parsed.selectedIds)
-      ? parsed.selectedIds.filter((id) => rawCatalog.some((c) => c.id === id))
-      : [];
-
-    if (validIds.length === 0) {
-      const selectedIds = fallbackGreedyIds(rawCatalog, budgetInr);
-      res.json({
-        success: true,
-        selectedIds,
-        source: 'local_greedy',
-        rationale: 'Greedy fallback applied after AI response validation.',
-      });
-      return;
-    }
-
+    const parsed = JSON.parse(result.text || '{}') as { selectedIds?: string[]; rationale?: string };
+    const validIds = (parsed.selectedIds || []).filter((id) => catalog.some((c) => c.id === id));
     res.json({
       success: true,
-      selectedIds: validIds,
-      source: 'gemini',
-      model: 'gemini-2.5-flash',
-      rationale: typeof parsed.rationale === 'string' ? parsed.rationale : 'AI optimized basket.',
+      selectedIds: validIds.length > 0 ? validIds : fallbackGreedyIds(catalog, budgetInr),
+      source: validIds.length > 0 ? 'gemini' : 'local_greedy',
+      model: validIds.length > 0 ? 'gemini-2.5-flash' : undefined,
+      rationale: parsed.rationale || 'Freshness prioritized basket.',
     });
   } catch {
-    const selectedIds = fallbackGreedyIds(rawCatalog, budgetInr);
     res.json({
       success: true,
-      selectedIds,
+      selectedIds: fallbackGreedyIds(catalog, budgetInr),
       source: 'local_greedy',
-      rationale: 'Deterministic greedy fallback applied.',
+      rationale: 'Fallback greedy algorithm applied.',
     });
   }
 }

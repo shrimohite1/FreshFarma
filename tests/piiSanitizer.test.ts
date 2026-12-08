@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { sanitizePII, stripHtmlAndBound } from '../src/utils/piiSanitizer.ts';
+import { sanitizePII, stripHtmlAndBound, restorePII } from '../src/utils/piiSanitizer.ts';
 
 describe('FreshFarma Client & Server PII Firewall', () => {
   it('masks Indian +91 and 10-digit mobile numbers cleanly', () => {
@@ -32,6 +32,17 @@ describe('FreshFarma Client & Server PII Firewall', () => {
     expect(result.detectedTypes).toEqual(['AADHAAR']);
     expect(result.maskCount).toBe(2);
     expect(result.sanitizedText).toBe('Aadhaar [AADHAAR_1] and UTR [AADHAAR_2] verified.');
+  });
+
+  it('supports authorized round-trip restoration via tokenMap', () => {
+    const original = 'Please call +91 98221 54321 or pay ramesh@okaxis.';
+    const masked = sanitizePII(original);
+
+    expect(masked.sanitizedText).not.toContain('98221 54321');
+    expect(masked.sanitizedText).not.toContain('ramesh@okaxis');
+
+    const restored = restorePII(masked.sanitizedText, masked.tokenMap);
+    expect(restored).toBe(original);
   });
 
   it('strips embedded HTML/XSS tags and records htmlStripped flag', () => {

@@ -56,7 +56,8 @@ const MainAppContent: React.FC = () => {
 
       <main
         id="main-content"
-        className="flex-1 max-w-7xl w-full mx-auto px-0 sm:px-6 lg:px-8 pt-3 sm:pt-6 pb-24 md:pb-10 space-y-5 min-w-0"
+        tabIndex={-1}
+        className="flex-1 max-w-7xl w-full mx-auto px-0 sm:px-6 lg:px-8 pt-3 sm:pt-6 pb-24 md:pb-10 space-y-5 min-w-0 focus:outline-none"
       >
         {activeTab === 'catalog' && (
           <ProduceCatalog

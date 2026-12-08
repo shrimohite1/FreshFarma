@@ -12,6 +12,7 @@ export interface PIISanitizationResult {
   maskCount: number;
   wasModified: boolean;
   htmlStripped: boolean;
+  tokenMap: Record<string, string>;
 }
 
 const MAX_INPUT_LENGTH = 5000;
@@ -26,13 +27,16 @@ function replaceWithCounter(
   text: string,
   pattern: RegExp,
   label: PIIType,
-  detected: Set<PIIType>
+  detected: Set<PIIType>,
+  tokenMap: Record<string, string>
 ): { nextText: string; replacements: number } {
   let index = 0;
-  const nextText = text.replace(pattern, () => {
+  const nextText = text.replace(pattern, (match) => {
     index += 1;
     detected.add(label);
-    return `[${label}_${index}]`;
+    const token = `[${label}_${index}]`;
+    tokenMap[token] = match;
+    return token;
   });
   return { nextText, replacements: index };
 }
@@ -69,11 +73,19 @@ export function sanitizePII(
   maxLength: number = MAX_INPUT_LENGTH
 ): PIISanitizationResult {
   if (typeof rawInput !== 'string' || !rawInput.trim()) {
-    return { sanitizedText: '', detectedTypes: [], maskCount: 0, wasModified: false, htmlStripped: false };
+    return {
+      sanitizedText: '',
+      detectedTypes: [],
+      maskCount: 0,
+      wasModified: false,
+      htmlStripped: false,
+      tokenMap: {},
+    };
   }
 
   const { text: baseText, stripped: htmlStripped } = stripHtmlAndBound(rawInput, maxLength);
   const detected = new Set<PIIType>();
+  const tokenMap: Record<string, string> = {};
   let totalMasks = 0;
 
   // Order matters: Aadhaar/UTR (12-16 digits) before 10-digit Indian phones; UPI handles before general emails
@@ -86,7 +98,7 @@ export function sanitizePII(
 
   let current = baseText;
   for (const [pattern, label] of steps) {
-    const res = replaceWithCounter(current, pattern, label, detected);
+    const res = replaceWithCounter(current, pattern, label, detected, tokenMap);
     current = res.nextText;
     totalMasks += res.replacements;
   }
@@ -97,5 +109,24 @@ export function sanitizePII(
     maskCount: totalMasks,
     wasModified: totalMasks > 0 || htmlStripped,
     htmlStripped,
+    tokenMap,
   };
+}
+
+/**
+ * Restores masked PII tokens to their original values using an authorized token map.
+ * @param sanitizedText Sanitized string containing PII tokens
+ * @param tokenMap Map of token strings to original values
+ * @returns Restored string
+ */
+export function restorePII(
+  sanitizedText: string,
+  tokenMap: Record<string, string>
+): string {
+  if (!sanitizedText || !tokenMap) return sanitizedText || '';
+  let restored = sanitizedText;
+  for (const [token, original] of Object.entries(tokenMap)) {
+    restored = restored.replaceAll(token, original);
+  }
+  return restored;
 }

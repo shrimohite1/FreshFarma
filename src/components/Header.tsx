@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
-  MapPin,
   ShoppingCart,
   Bell,
   Moon,
@@ -16,14 +15,17 @@ import {
   Store,
   AlertCircle,
   Package,
-  Search,
   X,
   User as UserIcon,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SUPPORTED_LANGUAGES, LanguageCode } from '../i18n/translations';
 import { calculateCartTotalsPaise, formatInrFromPaise } from '../utils/pricing';
-import type { AppNotification, AppUser, HousingSociety } from '../types';
+import type { AppNotification, AppUser } from '../types';
+import { MobileSearchSubBar } from './ui/MobileSearchSubBar';
+import { HeaderLogo } from './ui/HeaderLogo';
+import { SocietySelector } from './ui/SocietySelector';
+import { DesktopSearchBar } from './ui/DesktopSearchBar';
 
 export interface HeaderProps {
   searchQuery: string;
@@ -33,194 +35,6 @@ export interface HeaderProps {
 }
 
 export type NavbarProps = HeaderProps;
-
-interface BrandLogoProps {
-  brandName: string;
-  isDefaultBrand: boolean;
-  onHomeClick: () => void;
-}
-
-const BrandLogo: React.FC<BrandLogoProps> = ({ brandName, isDefaultBrand, onHomeClick }) => (
-  <button
-    type="button"
-    className="flex items-center gap-1.5 sm:gap-2.5 cursor-pointer select-none text-left rounded-xl shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-    onClick={onHomeClick}
-    aria-label={`${brandName} Marketplace Home`}
-  >
-    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-emerald-600 to-emerald-800 text-white flex items-center justify-center shadow-xs shrink-0">
-      <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true">
-        <path
-          d="M19.5 4.5C12.5 4.5 6.5 8.5 5 16C8.5 17 12.5 16.5 16 13.5C18.5 11.3 19.5 7.8 19.5 4.5Z"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M4.5 19.5C6.8 16.2 10 13.2 14.5 10.5"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-      </svg>
-    </div>
-    <span className="font-display font-bold text-base sm:text-lg tracking-tight text-gray-900 dark:text-stone-100 whitespace-nowrap">
-      {isDefaultBrand ? (
-        <>
-          Fresh<span className="text-emerald-700 dark:text-emerald-400">Farma</span>
-        </>
-      ) : (
-        brandName
-      )}
-    </span>
-  </button>
-);
-
-interface SocietyDropdownListProps {
-  societies: HousingSociety[];
-  currentSociety: HousingSociety;
-  onSelect: (society: HousingSociety) => void;
-}
-
-const SocietyDropdownList: React.FC<SocietyDropdownListProps> = ({
-  societies,
-  currentSociety,
-  onSelect,
-}) => (
-  <div className="max-h-64 overflow-y-auto divide-y divide-stone-100 dark:divide-emerald-950/50 mt-1">
-    {societies.map((soc) => (
-      <button
-        key={soc.id}
-        type="button"
-        onClick={() => onSelect(soc)}
-        className={`w-full text-left p-2.5 rounded-xl transition flex items-start justify-between gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
-          soc.id === currentSociety.id
-            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 font-semibold'
-            : 'hover:bg-stone-50 dark:hover:bg-[#1F2D25] text-gray-800 dark:text-stone-200'
-        }`}
-      >
-        <div>
-          <div className="font-semibold text-sm flex items-center gap-1.5">
-            <span>{soc.name}</span>
-            {soc.id === currentSociety.id && (
-              <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-            )}
-          </div>
-          <div className="text-xs text-gray-600 dark:text-stone-400">
-            {soc.locality}, {soc.city}
-          </div>
-        </div>
-      </button>
-    ))}
-  </div>
-);
-
-interface SocietySelectorProps {
-  societies: HousingSociety[];
-  currentSociety: HousingSociety;
-  isOpen: boolean;
-  label: string;
-  onToggle: () => void;
-  onSelect: (society: HousingSociety) => void;
-  isMobileChip?: boolean;
-}
-
-const SocietySelector: React.FC<SocietySelectorProps> = ({
-  societies,
-  currentSociety,
-  isOpen,
-  label,
-  onToggle,
-  onSelect,
-  isMobileChip = false,
-}) => {
-  const shortCity = currentSociety.city.split('/')[0].trim();
-  const desktopLabel = `${currentSociety.name} · ${shortCity}`;
-
-  return (
-    <div className="relative min-w-0">
-      <button
-        id={isMobileChip ? 'society-selector-mobile-btn' : 'society-selector-btn'}
-        type="button"
-        aria-expanded={isOpen}
-        aria-label={`Select delivery housing society, current: ${desktopLabel}`}
-        onClick={onToggle}
-        className={
-          isMobileChip
-            ? 'inline-flex items-center gap-1.5 max-w-[150px] min-[400px]:max-w-[190px] truncate shrink-0 px-2.5 py-1 rounded-full bg-stone-100 dark:bg-[#111A15] border border-stone-200 dark:border-emerald-900/60 text-xs font-medium text-gray-800 dark:text-stone-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600'
-            : 'hidden sm:inline-flex items-center gap-1.5 max-w-[170px] lg:max-w-[230px] xl:max-w-[280px] truncate shrink-0 px-3 py-1.5 rounded-full bg-stone-100 dark:bg-[#111A15] border border-stone-200 dark:border-emerald-900/60 text-xs font-medium text-gray-800 dark:text-stone-200 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600'
-        }
-      >
-        <MapPin className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-        <span className="truncate lg:hidden">{currentSociety.name}</span>
-        <span className="truncate hidden lg:inline">{desktopLabel}</span>
-        <ChevronDown className="w-3 h-3 text-gray-500 shrink-0" aria-hidden="true" />
-      </button>
-
-      {isOpen && (
-        <div className="fixed sm:absolute left-2.5 right-2.5 sm:left-0 sm:right-auto mt-2 sm:w-80 ff-raised rounded-2xl p-2 z-50 shadow-lg">
-          <div className="px-3 py-2 text-[11px] font-bold text-emerald-800 dark:text-emerald-400 border-b border-stone-200/80 dark:border-emerald-950/70 uppercase tracking-wider">
-            {label}
-          </div>
-          <SocietyDropdownList
-            societies={societies}
-            currentSociety={currentSociety}
-            onSelect={onSelect}
-          />
-        </div>
-      )}
-    </div>
-  );
-};
-
-interface DesktopSearchBarProps {
-  searchInputRef: React.RefObject<HTMLInputElement | null>;
-  searchQuery: string;
-  onChangeQuery: (value: string) => void;
-}
-
-const DesktopSearchBar: React.FC<DesktopSearchBarProps> = ({
-  searchInputRef,
-  searchQuery,
-  onChangeQuery,
-}) => (
-  <div className="relative w-full flex items-center">
-    <label htmlFor="header-search-desktop" className="sr-only">
-      Search fresh vegetables, fruits, or leafy greens
-    </label>
-    <Search
-      className="w-4 h-4 text-gray-500 dark:text-stone-400 absolute left-3 pointer-events-none shrink-0"
-      aria-hidden="true"
-    />
-    <input
-      ref={searchInputRef}
-      id="header-search-desktop"
-      type="search"
-      aria-label="Search fresh produce by name or farm origin"
-      value={searchQuery}
-      onChange={(e) => onChangeQuery(e.target.value)}
-      placeholder="Search tomatoes, palak, Alphonso..."
-      className="w-full h-10 pl-9 pr-10 rounded-xl border border-stone-200 dark:border-emerald-950/70 bg-stone-50 dark:bg-[#111A15] text-sm text-gray-900 dark:text-stone-100 placeholder:text-gray-500 dark:placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-    />
-    {searchQuery ? (
-      <button
-        type="button"
-        onClick={() => onChangeQuery('')}
-        aria-label="Clear search input"
-        className="absolute right-2.5 w-6 h-6 rounded-full bg-stone-200/80 dark:bg-emerald-950/80 hover:bg-stone-300 dark:hover:bg-emerald-900 text-gray-700 dark:text-stone-300 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-      >
-        <X className="w-3.5 h-3.5" aria-hidden="true" />
-      </button>
-    ) : (
-      <kbd
-        aria-hidden="true"
-        className="absolute right-3 px-1.5 py-0.5 rounded border border-stone-200 dark:border-emerald-900 bg-white dark:bg-[#17221C] text-[10px] font-semibold text-gray-600 dark:text-stone-400 pointer-events-none"
-      >
-        /
-      </kbd>
-    )}
-  </div>
-);
 
 interface ModeSwitcherProps {
   isFarmerActive: boolean;
@@ -246,6 +60,7 @@ const ModeSwitcher: React.FC<ModeSwitcherProps> = ({
       type="button"
       onClick={() => onSwitch('resident')}
       aria-pressed={!isFarmerActive}
+      aria-current={!isFarmerActive ? 'page' : undefined}
       className={`flex items-center gap-1.5 font-semibold transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
         isMobile ? 'min-h-[28px] px-2.5 py-0.5 rounded-md text-[11px]' : 'min-h-[32px] sm:min-h-[34px] px-3 py-1 rounded-lg text-xs'
       } ${
@@ -261,6 +76,7 @@ const ModeSwitcher: React.FC<ModeSwitcherProps> = ({
       type="button"
       onClick={() => onSwitch('farmer')}
       aria-pressed={isFarmerActive}
+      aria-current={isFarmerActive ? 'page' : undefined}
       className={`flex items-center gap-1.5 font-semibold transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
         isMobile ? 'min-h-[28px] px-2.5 py-0.5 rounded-md text-[11px]' : 'min-h-[32px] sm:min-h-[34px] px-3 py-1 rounded-lg text-xs'
       } ${
@@ -284,6 +100,7 @@ interface CartTriggerButtonProps {
   isFarmerActive: boolean;
   cartItemsCount: number;
   totalPaise: number;
+  isCartOpen: boolean;
   onOpenCart: () => void;
   onLockFarmer: () => void;
   lockLabel: string;
@@ -293,6 +110,7 @@ const CartTriggerButton: React.FC<CartTriggerButtonProps> = ({
   isFarmerActive,
   cartItemsCount,
   totalPaise,
+  isCartOpen,
   onOpenCart,
   onLockFarmer,
   lockLabel,
@@ -316,6 +134,8 @@ const CartTriggerButton: React.FC<CartTriggerButtonProps> = ({
     <button
       id="cart-drawer-trigger"
       type="button"
+      aria-expanded={isCartOpen}
+      aria-controls="cart-drawer-content"
       aria-label={`Open shopping cart, ${cartItemsCount} items, total ${formatInrFromPaise(totalPaise)}`}
       onClick={onOpenCart}
       className="shrink-0 whitespace-nowrap bg-emerald-700 hover:bg-emerald-800 text-white px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold tabular-nums shadow-xs flex items-center gap-1.5 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
@@ -621,6 +441,7 @@ export const Header: React.FC<HeaderProps> = ({
     setCurrentSociety,
     setSelectedSlot,
     cart,
+    isCartDrawerOpen,
     setIsCartDrawerOpen,
     openComplaintModal,
     unreadNotificationCount,
@@ -756,7 +577,7 @@ export const Header: React.FC<HeaderProps> = ({
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
         {/* Left Cluster */}
         <div className="flex items-center gap-2.5 shrink-0">
-          <BrandLogo
+          <HeaderLogo
             brandName={brandName}
             isDefaultBrand={isDefaultBrand}
             onHomeClick={() => handleSectionSwitch('resident')}
@@ -802,6 +623,7 @@ export const Header: React.FC<HeaderProps> = ({
             isFarmerActive={isFarmerActive}
             cartItemsCount={cartItemsCount}
             totalPaise={totalPaise}
+            isCartOpen={isCartDrawerOpen}
             onOpenCart={() => setIsCartDrawerOpen(true)}
             onLockFarmer={lockFarmer}
             lockLabel={t('lock_terminal')}
@@ -853,34 +675,12 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Sub-Bar for Mobile & Tablet (lg:hidden) */}
       <div className="lg:hidden border-t border-stone-100 dark:border-emerald-950/60 px-4 py-2 bg-white dark:bg-[#17221C] space-y-2">
-        <div className="relative w-full flex items-center">
-          <label htmlFor="header-search-mobile" className="sr-only">
-            Search fresh vegetables, fruits, or leafy greens
-          </label>
-          <Search
-            className="w-4 h-4 text-gray-500 dark:text-stone-400 absolute left-3 pointer-events-none shrink-0"
-            aria-hidden="true"
-          />
-          <input
-            id="header-search-mobile"
-            type="search"
-            aria-label="Search fresh produce"
-            value={searchQuery}
-            onChange={(e) => handleSearchChange(e.target.value)}
-            placeholder="Search fresh vegetables, fruits, herbs..."
-            className="w-full h-10 pl-9 pr-10 rounded-xl border border-stone-200 dark:border-emerald-950/70 bg-stone-50 dark:bg-[#111A15] text-sm text-gray-900 dark:text-stone-100 placeholder:text-gray-500 dark:placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => handleSearchChange('')}
-              aria-label="Clear mobile search query"
-              className="absolute right-2.5 w-6 h-6 rounded-full bg-stone-200/80 dark:bg-emerald-950/80 hover:bg-stone-300 dark:hover:bg-emerald-900 text-gray-700 dark:text-stone-300 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          )}
-        </div>
+        <MobileSearchSubBar
+          inputId="header-search-mobile"
+          searchQuery={searchQuery}
+          onChangeQuery={handleSearchChange}
+          onClearQuery={() => handleSearchChange('')}
+        />
 
         <div className="flex items-center justify-between gap-2 md:hidden">
           <ModeSwitcher
