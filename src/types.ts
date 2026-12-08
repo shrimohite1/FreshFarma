@@ -113,6 +113,15 @@ export interface OrderStatusUpdate {
   location?: string;
 }
 
+export interface OrderLineItem {
+  produceId?: string;
+  produceName?: string;
+  quantity: number;
+  unit?: string;
+  price?: number;
+  produce?: ProduceItem;
+}
+
 export interface Order {
   id: string;
   orderNumber: string;
@@ -125,7 +134,7 @@ export interface Order {
   gateSelected?: string;
   scheduledDate: string;
   deliverySlot?: DeliverySlot;
-  items: any[];
+  items: OrderLineItem[];
   subtotal: number;
   societyDiscountAmount?: number;
   deliveryFee: number;
@@ -250,7 +259,7 @@ export interface QualityComplaint {
 export interface OfflineAction {
   id: string;
   type: 'CREATE_ORDER' | 'UPDATE_LOT' | 'ADD_REVIEW' | 'UPDATE_STATUS';
-  payload: any;
+  payload: Record<string, unknown>;
   timestamp: number;
 }
 

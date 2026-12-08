@@ -1,23 +1,32 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { 
-  ProduceItem, 
-  HarvestLot, 
-  HousingSociety, 
-  Order, 
-  CustomerReview, 
+import type {
+  ProduceItem,
+  HarvestLot,
+  HousingSociety,
+  Order,
+  CustomerReview,
   RecurringSubscription,
   QualityComplaint,
-  StoreSettings 
+  StoreSettings,
 } from '../src/types.ts';
-import { 
-  INITIAL_PRODUCE, 
-  INITIAL_LOTS, 
-  INITIAL_SOCIETIES, 
-  INITIAL_ORDERS, 
-  INITIAL_REVIEWS, 
-  INITIAL_SUBSCRIPTIONS 
+import {
+  INITIAL_PRODUCE,
+  INITIAL_LOTS,
+  INITIAL_SOCIETIES,
+  INITIAL_ORDERS,
+  INITIAL_REVIEWS,
+  INITIAL_SUBSCRIPTIONS,
 } from '../src/data/initialData.ts';
+import { sanitizePII } from '../src/utils/piiSanitizer.ts';
+import {
+  buildProduceMap,
+  calculateItemUnitPricePaise,
+  fromPaise,
+  toPaise,
+} from '../src/utils/pricing.ts';
+import { sanitizeText } from './validators.ts';
 
 export const DEFAULT_SERVER_SETTINGS: StoreSettings = {
   appName: 'FreshFarma',
@@ -91,13 +100,14 @@ export const INITIAL_COMPLAINTS: QualityComplaint[] = [
     status: 'refunded',
     createdAt: 'Yesterday',
     farmerNote: 'Credited ₹45 to flat bill.',
-  }
+  },
 ];
 
 export interface AppDatabaseSchema {
   version: number;
   lastUpdated: string;
   totalOrdersProcessed: number;
+  adminPasscodeHash?: string;
   produce: ProduceItem[];
   lots: HarvestLot[];
   societies: HousingSociety[];
@@ -112,8 +122,8 @@ export interface OrderTransactionResult {
   success: boolean;
   order?: Order;
   error?: string;
-  code?: 'INSUFFICIENT_STOCK' | 'INVALID_ITEMS' | 'PRODUCE_NOT_FOUND' | 'IDEMPOTENT_HIT' | 'INVALID_DATA';
-  details?: any;
+  code?: 'INSUFFICIENT_STOCK' | 'INVALID_ITEMS' | 'PRODUCE_NOT_FOUND' | 'IDEMPOTENT_HIT' | 'INVALID_DATA' | 'BELOW_MIN_ORDER';
+  details?: Record<string, unknown>;
 }
 
 export interface StressTestResult {
@@ -129,15 +139,37 @@ export interface StressTestResult {
   timestamp: string;
 }
 
+interface ItemReservation {
+  produce: ProduceItem;
+  requestedQty: number;
+  unitPricePaise: number;
+}
+
+interface DatabaseOptions {
+  inMemoryOnly?: boolean;
+}
+
+// Static filesystem paths eliminate any dynamic path-traversal risks
+const STATIC_DATA_DIR = path.resolve('data');
+const STATIC_DB_FILE = path.resolve('data', 'freshfarma_db.json');
+const STATIC_BACKUP_FILE = path.resolve('data', 'freshfarma_db.bak.json');
+const STATIC_TMP_FILE = path.resolve('data', 'freshfarma_db.tmp.json');
+const ORDER_ID_REGEX = /^[a-zA-Z0-9_-]{4,60}$/;
+
+function deepClone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
+ * Atomic JSON-backed in-memory transactional engine with paise precision
+ * and CSPRNG identifiers.
+ */
 export class DatabaseEngine {
-  private dataDir: string;
-  private dbFilePath: string;
-  private backupFilePath: string;
-  private saveTimeout: NodeJS.Timeout | null = null;
+  private readonly inMemoryOnly: boolean;
+  private saveTimeout: ReturnType<typeof setTimeout> | null = null;
   private isSaving = false;
   private needsSave = false;
 
-  // In-memory atomic data store
   public produce: ProduceItem[] = [];
   public lots: HarvestLot[] = [];
   public societies: HousingSociety[] = [];
@@ -146,102 +178,98 @@ export class DatabaseEngine {
   public subscriptions: RecurringSubscription[] = [];
   public complaints: QualityComplaint[] = [];
   public settings: StoreSettings = { ...DEFAULT_SERVER_SETTINGS };
+  public adminPasscodeHash?: string;
   public totalOrdersProcessed = 0;
   public lastUpdated: string = new Date().toISOString();
 
-  // Idempotency cache (key -> order) with TTL / size limit
-  private idempotencyCache: Map<string, { order: Order; timestamp: number }> = new Map();
+  private idempotencyCache = new Map<string, { order: Order; timestamp: number }>();
 
-  constructor() {
-    this.dataDir = path.join(process.cwd(), 'data');
-    this.dbFilePath = path.join(this.dataDir, 'freshfarma_db.json');
-    this.backupFilePath = path.join(this.dataDir, 'freshfarma_db.bak.json');
-
-    this.ensureDataDirectory();
-    this.loadFromDisk();
+  constructor(options: DatabaseOptions = {}) {
+    this.inMemoryOnly = Boolean(options.inMemoryOnly);
+    if (this.inMemoryOnly) {
+      this.seedDefaultData();
+    } else {
+      this.ensureDataDirectory();
+      this.loadFromDisk();
+    }
   }
 
-  private ensureDataDirectory() {
+  private ensureDataDirectory(): void {
+    if (this.inMemoryOnly) return;
     try {
-      if (!fs.existsSync(this.dataDir)) {
-        fs.mkdirSync(this.dataDir, { recursive: true });
+      if (!fs.existsSync(STATIC_DATA_DIR)) {
+        fs.mkdirSync(STATIC_DATA_DIR, { recursive: true });
       }
     } catch (err) {
-      console.error('[DB] Failed to create data directory:', err);
+      const msg = err instanceof Error ? err.message : 'Unknown error';
+      process.stderr.write(`[DB] Failed to create data directory: ${msg}\n`);
     }
   }
 
   /**
-   * Load database from disk, or fallback to backup, or seed initial fresh farm dataset
+   * Loads persisted JSON state from primary file or backup, or seeds initial farm data.
+   * @returns True if loaded from disk, false when seeded fresh
    */
   public loadFromDisk(): boolean {
-    try {
-      if (fs.existsSync(this.dbFilePath)) {
-        const raw = fs.readFileSync(this.dbFilePath, 'utf-8');
-        const parsed = JSON.parse(raw);
-        this.hydrateData(parsed);
-        console.log(`[DB] Successfully loaded database from ${this.dbFilePath} (${this.orders.length} orders, ${this.produce.length} produce items)`);
-        return true;
-      } else if (fs.existsSync(this.backupFilePath)) {
-        console.warn(`[DB] Primary database file not found. Restoring from backup: ${this.backupFilePath}`);
-        const raw = fs.readFileSync(this.backupFilePath, 'utf-8');
-        const parsed = JSON.parse(raw);
-        this.hydrateData(parsed);
-        this.persistImmediate();
-        return true;
-      }
-    } catch (err) {
-      console.error('[DB] Error parsing primary database file, attempting backup recovery:', err);
-      try {
-        if (fs.existsSync(this.backupFilePath)) {
-          const raw = fs.readFileSync(this.backupFilePath, 'utf-8');
-          const parsed = JSON.parse(raw);
-          this.hydrateData(parsed);
-          return true;
-        }
-      } catch (backupErr) {
-        console.error('[DB] Backup recovery failed:', backupErr);
-      }
+    if (this.inMemoryOnly) return false;
+    if (this.tryReadFile(STATIC_DB_FILE)) return true;
+    if (this.tryReadFile(STATIC_BACKUP_FILE)) {
+      this.persistImmediate();
+      return true;
     }
-
-    // Default Seed Initialization
-    console.log('[DB] Initializing default fresh farm state with initial dataset...');
     this.seedDefaultData();
     this.persistImmediate();
     return false;
   }
 
-  private seedDefaultData() {
-    this.produce = JSON.parse(JSON.stringify(INITIAL_PRODUCE));
-    this.lots = JSON.parse(JSON.stringify(INITIAL_LOTS));
-    this.societies = JSON.parse(JSON.stringify(INITIAL_SOCIETIES));
-    this.orders = JSON.parse(JSON.stringify(INITIAL_ORDERS));
-    this.reviews = JSON.parse(JSON.stringify(INITIAL_REVIEWS));
-    this.subscriptions = JSON.parse(JSON.stringify(INITIAL_SUBSCRIPTIONS));
-    this.complaints = JSON.parse(JSON.stringify(INITIAL_COMPLAINTS));
-    this.settings = JSON.parse(JSON.stringify(DEFAULT_SERVER_SETTINGS));
+  private tryReadFile(filePath: string): boolean {
+    try {
+      if (!fs.existsSync(filePath)) return false;
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<AppDatabaseSchema>;
+      this.hydrateData(parsed);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private seedDefaultData(): void {
+    this.produce = deepClone(INITIAL_PRODUCE);
+    this.lots = deepClone(INITIAL_LOTS);
+    this.societies = deepClone(INITIAL_SOCIETIES);
+    this.orders = deepClone(INITIAL_ORDERS);
+    this.reviews = deepClone(INITIAL_REVIEWS);
+    this.subscriptions = deepClone(INITIAL_SUBSCRIPTIONS);
+    this.complaints = deepClone(INITIAL_COMPLAINTS);
+    this.settings = deepClone(DEFAULT_SERVER_SETTINGS);
     this.totalOrdersProcessed = this.orders.length;
     this.lastUpdated = new Date().toISOString();
   }
 
-  private hydrateData(data: Partial<AppDatabaseSchema>) {
-    this.produce = Array.isArray(data.produce) ? data.produce : JSON.parse(JSON.stringify(INITIAL_PRODUCE));
-    this.lots = Array.isArray(data.lots) ? data.lots : JSON.parse(JSON.stringify(INITIAL_LOTS));
-    this.societies = Array.isArray(data.societies) ? data.societies : JSON.parse(JSON.stringify(INITIAL_SOCIETIES));
-    this.orders = Array.isArray(data.orders) ? data.orders : JSON.parse(JSON.stringify(INITIAL_ORDERS));
-    this.reviews = Array.isArray(data.reviews) ? data.reviews : JSON.parse(JSON.stringify(INITIAL_REVIEWS));
-    this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : JSON.parse(JSON.stringify(INITIAL_SUBSCRIPTIONS));
-    this.complaints = Array.isArray(data.complaints) ? data.complaints : JSON.parse(JSON.stringify(INITIAL_COMPLAINTS));
+  private hydrateData(data: Partial<AppDatabaseSchema>): void {
+    this.produce = Array.isArray(data.produce) ? data.produce : deepClone(INITIAL_PRODUCE);
+    this.lots = Array.isArray(data.lots) ? data.lots : deepClone(INITIAL_LOTS);
+    this.societies = Array.isArray(data.societies) ? data.societies : deepClone(INITIAL_SOCIETIES);
+    this.orders = Array.isArray(data.orders) ? data.orders : deepClone(INITIAL_ORDERS);
+    this.reviews = Array.isArray(data.reviews) ? data.reviews : deepClone(INITIAL_REVIEWS);
+    this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : deepClone(INITIAL_SUBSCRIPTIONS);
+    this.complaints = Array.isArray(data.complaints) ? data.complaints : deepClone(INITIAL_COMPLAINTS);
     this.settings = data.settings ? { ...DEFAULT_SERVER_SETTINGS, ...data.settings } : { ...DEFAULT_SERVER_SETTINGS };
+    this.adminPasscodeHash = typeof data.adminPasscodeHash === 'string' ? data.adminPasscodeHash : undefined;
     this.totalOrdersProcessed = Number(data.totalOrdersProcessed) || this.orders.length;
     this.lastUpdated = data.lastUpdated || new Date().toISOString();
   }
 
+  /**
+   * Serializes full internal database state including admin passcode hash.
+   */
   public toJSON(): AppDatabaseSchema {
     return {
       version: 2,
       lastUpdated: this.lastUpdated,
       totalOrdersProcessed: this.totalOrdersProcessed,
+      adminPasscodeHash: this.adminPasscodeHash,
       produce: this.produce,
       lots: this.lots,
       societies: this.societies,
@@ -253,238 +281,365 @@ export class DatabaseEngine {
     };
   }
 
+  /**
+   * Serializes a safe export snapshot omitting sensitive authentication hashes.
+   */
+  public toSafeExportJSON(): Omit<AppDatabaseSchema, 'adminPasscodeHash'> {
+    const { adminPasscodeHash: _omitted, ...safeSnapshot } = this.toJSON();
+    return safeSnapshot;
+  }
+
+  /**
+   * Resets all catalog, order, and society tables while keeping the admin passcode hash intact.
+   */
   public resetToDefaults(): void {
+    const existingHash = this.adminPasscodeHash;
     this.seedDefaultData();
+    this.adminPasscodeHash = existingHash;
     this.persistImmediate();
   }
 
+  /**
+   * Restores demo orders and produce inventory to defaults.
+   */
   public resetOrdersOnly(): void {
-    this.orders = JSON.parse(JSON.stringify(INITIAL_ORDERS));
-    this.produce = JSON.parse(JSON.stringify(INITIAL_PRODUCE));
+    this.orders = deepClone(INITIAL_ORDERS);
+    this.produce = deepClone(INITIAL_PRODUCE);
     this.totalOrdersProcessed = this.orders.length;
     this.persistImmediate();
   }
 
   /**
-   * Schedules a debounced atomic flush to disk (collapses 1000s of writes into 1 atomic write)
+   * Restores produce catalog and harvest lots to defaults.
    */
-  public scheduleSave(delayMs = 150) {
+  public resetProduceOnly(): void {
+    this.produce = deepClone(INITIAL_PRODUCE);
+    this.lots = deepClone(INITIAL_LOTS);
+    this.persistImmediate();
+  }
+
+  /**
+   * Marks a single resident order bill as settled and delivered.
+   * @param orderId Target order identifier
+   * @returns Updated order or null if not found
+   */
+  public settleOrderBill(orderId: string): Order | null {
+    const order = this.orders.find((o) => o.id === orderId);
+    if (!order) return null;
+    const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    this.applyBillSettlement(order, timeNow, 'Bill Settled & Delivered', `Settled by Farmer Hub at ${timeNow}`);
+    this.scheduleSave(50);
+    return order;
+  }
+
+  /**
+   * Settles all unsettled bills for a given housing society in one batch.
+   * @param societyName Name of the society
+   * @returns List of settled orders
+   */
+  public settleSocietyOrders(societyName: string): Order[] {
+    const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const targetLower = societyName.trim().toLowerCase();
+    const updated: Order[] = [];
+    for (const order of this.orders) {
+      if ((order.societyName || '').trim().toLowerCase() === targetLower && !order.billSettled) {
+        this.applyBillSettlement(order, timeNow, 'Society Batch Settled', `Settled in society batch at ${timeNow}`);
+        updated.push(order);
+      }
+    }
+    if (updated.length > 0) this.scheduleSave(50);
+    return updated;
+  }
+
+  private applyBillSettlement(order: Order, timeNow: string, title: string, note: string): void {
+    order.billSettled = true;
+    order.billSettledAt = timeNow;
+    order.paymentStatus = 'settled';
+    order.orderStatus = 'delivered';
+    if (!order.statusHistory) order.statusHistory = [];
+    order.statusHistory.push({ status: 'delivered', timestamp: timeNow, title, note });
+  }
+
+  /**
+   * Schedules a debounced atomic flush to disk.
+   * @param delayMs Debounce delay in ms
+   */
+  public scheduleSave(delayMs = 150): void {
     this.lastUpdated = new Date().toISOString();
+    if (this.inMemoryOnly) return;
     this.needsSave = true;
     if (this.saveTimeout) return;
 
-    this.saveTimeout = setTimeout(async () => {
+    this.saveTimeout = setTimeout(() => {
       this.saveTimeout = null;
-      await this.flushToDisk();
+      void this.flushToDisk();
     }, delayMs);
   }
 
   /**
-   * POSIX Atomic file persistence
-   * Writes to a temporary file, then renames atomically.
-   * Prevents any partial writes or corrupt JSON files even during power-loss or crash.
+   * Performs an atomic POSIX write-then-rename flush to disk.
    */
   public async flushToDisk(): Promise<void> {
+    if (this.inMemoryOnly) return;
     if (this.isSaving) {
       this.needsSave = true;
       return;
     }
-
     this.isSaving = true;
     this.needsSave = false;
 
     try {
       this.ensureDataDirectory();
       const payload = JSON.stringify(this.toJSON(), null, 2);
-      const tmpPath = path.join(
-        this.dataDir,
-        `freshfarma_db.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`
-      );
-
-      // 1. Write tmp file
-      await fs.promises.writeFile(tmpPath, payload, 'utf-8');
-
-      // 2. Rotate current db to backup if it exists
-      try {
-        if (fs.existsSync(this.dbFilePath)) {
-          await fs.promises.copyFile(this.dbFilePath, this.backupFilePath);
-        }
-      } catch (backupErr) {
-        // Non-blocking
+      await fs.promises.writeFile(STATIC_TMP_FILE, payload, 'utf-8');
+      if (fs.existsSync(STATIC_DB_FILE)) {
+        await fs.promises.copyFile(STATIC_DB_FILE, STATIC_BACKUP_FILE).catch(() => undefined);
       }
-
-      // 3. Atomically rename tmp to final file
-      await fs.promises.rename(tmpPath, this.dbFilePath);
+      await fs.promises.rename(STATIC_TMP_FILE, STATIC_DB_FILE);
     } catch (err) {
-      console.error('[DB] Atomic persistence write failed:', err);
+      const msg = err instanceof Error ? err.message : 'Unknown error';
+      process.stderr.write(`[DB] Atomic persistence write failed: ${msg}\n`);
     } finally {
       this.isSaving = false;
-      if (this.needsSave) {
-        this.scheduleSave(50);
-      }
+      if (this.needsSave) this.scheduleSave(50);
     }
   }
 
   /**
-   * Synchronous immediate flush (useful for process exit / shutdown hooks)
+   * Synchronous atomic flush used during shutdown or resets.
    */
-  public persistImmediate() {
+  public persistImmediate(): void {
+    if (this.inMemoryOnly) return;
     try {
       this.ensureDataDirectory();
       const payload = JSON.stringify(this.toJSON(), null, 2);
-      const tmpPath = path.join(
-        this.dataDir,
-        `freshfarma_db.tmp.${process.pid}.${Date.now()}`
-      );
-      fs.writeFileSync(tmpPath, payload, 'utf-8');
-      if (fs.existsSync(this.dbFilePath)) {
+      fs.writeFileSync(STATIC_TMP_FILE, payload, 'utf-8');
+      if (fs.existsSync(STATIC_DB_FILE)) {
         try {
-          fs.copyFileSync(this.dbFilePath, this.backupFilePath);
-        } catch {}
+          fs.copyFileSync(STATIC_DB_FILE, STATIC_BACKUP_FILE);
+        } catch {
+          // Non-blocking backup copy
+        }
       }
-      fs.renameSync(tmpPath, this.dbFilePath);
+      fs.renameSync(STATIC_TMP_FILE, STATIC_DB_FILE);
     } catch (err) {
-      console.error('[DB] Synchronous immediate flush failed:', err);
+      const msg = err instanceof Error ? err.message : 'Unknown error';
+      process.stderr.write(`[DB] Synchronous immediate flush failed: ${msg}\n`);
     }
   }
 
-  // ==========================================
-  // HIGH-CONCURRENCY ATOMIC ORDER TRANSACTION
-  // ==========================================
-
   /**
-   * Processes an order within an atomic synchronous execution context in Node.js.
-   * Guarantees:
-   * 1. Zero race conditions on stock across 1000 simultaneous customers
-   * 2. Idempotency against rapid multi-clicks or network retries
-   * 3. Rejects order cleanly if stock is exhausted without negative inventory
-   * 4. Updates society pools and group discounts accurately
+   * Executes an atomic order transaction with O(1) catalog lookup, integer-paise math,
+   * idempotency checking, stock deduction, and society pool progression.
+   * @param orderData Incoming resident order details
+   * @param idempotencyKey Optional client idempotency key
+   * @param options Transaction options
+   * @returns Structured transaction outcome
    */
-  public executeOrderTransaction(orderData: Partial<Order>, idempotencyKey?: string): OrderTransactionResult {
-    // 1. Check Idempotency Cache
+  public executeOrderTransaction(
+    orderData: Partial<Order>,
+    idempotencyKey?: string,
+    options: { enforceMinOrder?: boolean } = { enforceMinOrder: true }
+  ): OrderTransactionResult {
+    const cached = this.findIdempotentOrder(orderData.id, idempotencyKey);
+    if (cached) return { success: true, order: cached, code: 'IDEMPOTENT_HIT' };
+
+    if (!Array.isArray(orderData.items) || orderData.items.length === 0 || orderData.items.length > 50) {
+      return { success: false, error: 'Order must contain between 1 and 50 items', code: 'INVALID_ITEMS' };
+    }
+
+    const reservation = this.reserveOrderItems(orderData.items);
+    if (!reservation.ok) return reservation.failure;
+
+    const totals = this.computeOrderTotalsPaise(reservation.items, orderData, options.enforceMinOrder !== false);
+    if (!totals.ok) return totals.failure;
+
+    this.applyStockAndSocietyUpdates(reservation.items, totals.society);
+    const newOrder = this.buildOrderRecord(orderData, reservation.items, totals);
+    this.storeOrder(newOrder, idempotencyKey);
+    return { success: true, order: newOrder };
+  }
+
+  private findIdempotentOrder(orderId?: string, idempotencyKey?: string): Order | null {
     if (idempotencyKey) {
       const cached = this.idempotencyCache.get(idempotencyKey);
-      if (cached) {
-        return { success: true, order: cached.order, code: 'IDEMPOTENT_HIT' };
-      }
+      if (cached) return cached.order;
     }
-
-    if (orderData.id) {
-      const existing = this.orders.find(o => o.id === orderData.id);
-      if (existing) {
-        return { success: true, order: existing, code: 'IDEMPOTENT_HIT' };
-      }
+    if (orderId) {
+      const existing = this.orders.find((o) => o.id === orderId);
+      if (existing) return existing;
     }
+    return null;
+  }
 
-    // 2. Validate Items
-    if (!orderData.items || !Array.isArray(orderData.items) || orderData.items.length === 0) {
-      return { success: false, error: 'Order must contain at least one item', code: 'INVALID_ITEMS' };
-    }
+  private reserveOrderItems(
+    rawItems: Order['items']
+  ): { ok: true; items: ItemReservation[] } | { ok: false; failure: OrderTransactionResult } {
+    const produceMap = buildProduceMap(this.produce);
+    const reservedQtyMap = new Map<string, number>();
+    const reservations: ItemReservation[] = [];
 
-    // 3. Atomic Stock Verification (All-or-Nothing)
-    const reservations: { produce: ProduceItem; requestedKg: number }[] = [];
-    for (const item of orderData.items) {
-      const prodId = item.produceId || item.produce?.id;
-      const requestedQty = Number(item.quantity || 1);
-
-      if (requestedQty <= 0 || isNaN(requestedQty)) {
-        return { success: false, error: 'Item quantity must be a positive number', code: 'INVALID_DATA' };
+    for (const rawItem of rawItems) {
+      const prodId = String(rawItem.produceId || rawItem.produce?.id || '');
+      const requestedQty = Number(rawItem.quantity);
+      if (!Number.isFinite(requestedQty) || requestedQty <= 0 || requestedQty > 500) {
+        return { ok: false, failure: { success: false, error: 'Item quantity must be between 1 and 500', code: 'INVALID_DATA' } };
       }
 
-      const prod = this.produce.find(p => p.id === prodId);
+      const prod = produceMap.get(prodId);
       if (!prod) {
-        return { 
-          success: false, 
-          error: `Produce item ${item.produceName || prodId} is no longer in catalog`, 
-          code: 'PRODUCE_NOT_FOUND' 
-        };
+        return { ok: false, failure: { success: false, error: `Produce item ${prodId} not found`, code: 'PRODUCE_NOT_FOUND' } };
       }
 
-      if (prod.currentStockKg < requestedQty) {
+      const nextReserved = (reservedQtyMap.get(prod.id) ?? 0) + requestedQty;
+      if (prod.currentStockKg < nextReserved) {
         return {
-          success: false,
-          error: `Insufficient stock for ${prod.name}. Requested: ${requestedQty} ${prod.unit}, Available: ${prod.currentStockKg} ${prod.unit}`,
-          code: 'INSUFFICIENT_STOCK',
-          details: {
-            produceId: prod.id,
-            produceName: prod.name,
-            availableKg: prod.currentStockKg,
-            requestedKg: requestedQty,
-          }
+          ok: false,
+          failure: {
+            success: false,
+            error: `Insufficient stock for ${prod.name}. Available: ${prod.currentStockKg} ${prod.unit}`,
+            code: 'INSUFFICIENT_STOCK',
+            details: { produceId: prod.id, produceName: prod.name, availableKg: prod.currentStockKg, requestedKg: nextReserved },
+          },
         };
       }
 
-      reservations.push({ produce: prod, requestedKg: requestedQty });
+      reservedQtyMap.set(prod.id, nextReserved);
+      reservations.push({
+        produce: prod,
+        requestedQty,
+        unitPricePaise: calculateItemUnitPricePaise(prod, requestedQty),
+      });
     }
 
-    // 4. Atomic Stock Deduction
+    return { ok: true, items: reservations };
+  }
+
+  private computeOrderTotalsPaise(
+    reservations: ItemReservation[],
+    orderData: Partial<Order>,
+    enforceMinOrder: boolean
+  ):
+    | { ok: true; subtotalPaise: number; discountPaise: number; deliveryFeePaise: number; totalPaise: number; society?: HousingSociety }
+    | { ok: false; failure: OrderTransactionResult } {
+    const subtotalPaise = reservations.reduce((sum, r) => sum + Math.round(r.unitPricePaise * r.requestedQty), 0);
+    const minOrderPaise = toPaise(Number(this.settings.minOrderAmount || 0));
+    if (enforceMinOrder && minOrderPaise > 0 && subtotalPaise < minOrderPaise) {
+      return {
+        ok: false,
+        failure: {
+          success: false,
+          error: `Minimum order amount is ₹${this.settings.minOrderAmount}. Current subtotal is ₹${fromPaise(subtotalPaise)}.`,
+          code: 'BELOW_MIN_ORDER',
+        },
+      };
+    }
+
+    const society = this.findTargetSociety(orderData);
+    const discountPct = society?.currentDiscountPercent ?? 0;
+    const discountPaise = Math.round((subtotalPaise * discountPct) / 100);
+    const freeThresholdPaise = toPaise(Number(this.settings.freeDeliveryThreshold ?? 199));
+    const baseDeliveryPaise = toPaise(Number(this.settings.deliveryFee ?? 0));
+    const deliveryFeePaise = subtotalPaise >= freeThresholdPaise ? 0 : baseDeliveryPaise;
+
+    return {
+      ok: true,
+      subtotalPaise,
+      discountPaise,
+      deliveryFeePaise,
+      totalPaise: Math.max(0, subtotalPaise - discountPaise + deliveryFeePaise),
+      society,
+    };
+  }
+
+  private findTargetSociety(orderData: Partial<Order>): HousingSociety | undefined {
+    const nameLower = typeof orderData.societyName === 'string' ? orderData.societyName.trim().toLowerCase() : '';
+    return this.societies.find((s) => s.id === orderData.societyId || (nameLower !== '' && s.name.toLowerCase() === nameLower));
+  }
+
+  private applyStockAndSocietyUpdates(reservations: ItemReservation[], society?: HousingSociety): void {
     for (const res of reservations) {
-      res.produce.currentStockKg = Math.max(0, Math.round((res.produce.currentStockKg - res.requestedKg) * 100) / 100);
+      res.produce.currentStockKg = Math.max(0, Math.round((res.produce.currentStockKg - res.requestedQty) * 100) / 100);
     }
-
-    // 5. Update Society Pools & Group Savings
-    const targetSociety = this.societies.find(s => s.id === orderData.societyId);
-    if (targetSociety) {
-      targetSociety.ordersTodayCount += 1;
-      targetSociety.co2SavedKg = Math.round((targetSociety.co2SavedKg + 3.2) * 10) / 10;
-      if (targetSociety.ordersTodayCount >= targetSociety.targetTierOrders) {
-        targetSociety.currentDiscountPercent = Math.min(15, targetSociety.currentDiscountPercent + 5);
-        targetSociety.unlockedNextTier = true;
-      }
+    if (!society) return;
+    society.ordersTodayCount += 1;
+    society.co2SavedKg = Math.round((society.co2SavedKg + 3.2) * 10) / 10;
+    if (society.ordersTodayCount >= society.targetTierOrders) {
+      const targetDiscount = Math.min(25, Number(this.settings.societyBulkDiscountPercent || 10));
+      society.currentDiscountPercent = Math.max(society.currentDiscountPercent, targetDiscount);
+      society.unlockedNextTier = true;
     }
+  }
 
-    // 6. Build Immutable Order Record
+  private buildOrderRecord(
+    orderData: Partial<Order>,
+    reservations: ItemReservation[],
+    totals: { subtotalPaise: number; discountPaise: number; deliveryFeePaise: number; totalPaise: number; society?: HousingSociety }
+  ): Order {
     this.totalOrdersProcessed += 1;
     const now = new Date();
-    const orderNumber = orderData.orderNumber || `FF-${now.getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
-    const newOrder: Order = {
-      id: orderData.id || `ord_${now.getTime()}_${Math.random().toString(36).slice(2, 7)}`,
+    const paymentMethod = String(orderData.paymentMethod || 'online').toLowerCase() === 'cod' ? 'cod' : 'online';
+    const orderNumber = sanitizeText(orderData.orderNumber, 32, `FF-${now.getFullYear()}-${crypto.randomInt(10000, 99999)}`);
+    const id = typeof orderData.id === 'string' && ORDER_ID_REGEX.test(orderData.id)
+      ? orderData.id
+      : `ord_${now.getTime()}_${crypto.randomUUID().slice(0, 6)}`;
+    const customerName = sanitizeText(orderData.customerName, 100, 'Society Resident');
+    const flatWing = sanitizeText(orderData.flatWing, 80, 'Flat 101');
+    const societyName = totals.society?.name || sanitizeText(orderData.societyName, 120, this.societies[0]?.name || 'Greenwoods Palms Residency');
+    const safeNotes = sanitizePII(sanitizeText(orderData.deliveryNotes, 250, ''), 250).sanitizedText;
+
+    return {
+      id,
       orderNumber,
-      customerId: orderData.customerId || `cust_${now.getTime()}`,
-      customerName: orderData.customerName || 'Society Resident',
-      customerPhone: orderData.customerPhone || '+91 98000 00000',
-      societyId: orderData.societyId || (this.societies[0]?.id || 'soc_1'),
-      societyName: orderData.societyName || (this.societies[0]?.name || 'Greenwoods Palms Residency'),
-      flatWing: orderData.flatWing || 'Flat 101',
-      gateSelected: orderData.gateSelected || 'Main Gate 1',
-      scheduledDate: orderData.scheduledDate || now.toISOString().split('T')[0],
-      deliverySlot: orderData.deliverySlot || (this.societies[0]?.deliverySlots[0]),
-      items: orderData.items,
-      subtotal: orderData.subtotal ?? 0,
-      societyDiscountAmount: orderData.societyDiscountAmount ?? 0,
-      deliveryFee: orderData.deliveryFee ?? 0,
-      total: orderData.total ?? 0,
-      paymentMethod: orderData.paymentMethod || 'online',
-      paymentStatus: orderData.paymentStatus || 'paid',
+      customerId: sanitizeText(orderData.customerId, 60, `cust_${now.getTime()}`),
+      customerName,
+      customerPhone: sanitizeText(orderData.customerPhone, 30, '+91 98000 00000'),
+      societyId: totals.society?.id || sanitizeText(orderData.societyId, 60, this.societies[0]?.id || 'soc_1'),
+      societyName,
+      flatWing,
+      gateSelected: sanitizeText(orderData.gateSelected, 80, totals.society?.gateOptions[0] || 'Main Gate 1'),
+      scheduledDate: now.toISOString().split('T')[0],
+      deliverySlot: orderData.deliverySlot || totals.society?.deliverySlots[0] || this.societies[0]?.deliverySlots[0],
+      items: reservations.map((r) => ({
+        produceId: r.produce.id,
+        produceName: r.produce.name,
+        quantity: r.requestedQty,
+        unit: r.produce.unit,
+        price: fromPaise(r.unitPricePaise),
+        produce: r.produce,
+      })),
+      subtotal: fromPaise(totals.subtotalPaise),
+      societyDiscountAmount: fromPaise(totals.discountPaise),
+      deliveryFee: fromPaise(totals.deliveryFeePaise),
+      total: fromPaise(totals.totalPaise),
+      paymentMethod,
+      paymentStatus: paymentMethod === 'online' ? 'paid' : 'pending',
       billSettled: false,
       orderStatus: 'placed',
-      deliveryOtp: orderData.deliveryOtp || String(Math.floor(1000 + Math.random() * 9000)),
-      deliveryNotes: orderData.deliveryNotes || '',
-      createdAt: orderData.createdAt || now.toISOString(),
-      statusHistory: [
-        {
-          status: 'placed',
-          timestamp: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          title: 'Order Placed & Confirmed',
-          note: `Received from ${orderData.customerName || 'Resident'} (${orderData.flatWing || 'Flat'}) for ${orderData.societyName || 'Society'}`,
-        },
-      ],
+      deliveryOtp: String(crypto.randomInt(1000, 9999)),
+      deliveryNotes: safeNotes,
+      createdAt: now.toISOString(),
+      statusHistory: [{
+        status: 'placed',
+        timestamp: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        title: 'Order Placed & Confirmed',
+        note: `Received from ${customerName} (${flatWing}) for ${societyName}`,
+      }],
       driverName: 'Tukaram Shinde (Eco EV)',
       driverPhone: '+91 98900 12345',
       driverEtaMinutes: 25,
       driverLat: 18.5204,
       driverLng: 73.8567,
     };
+  }
 
-    // Store in orders list
-    const existingIdx = this.orders.findIndex(o => o.id === newOrder.id);
+  private storeOrder(newOrder: Order, idempotencyKey?: string): void {
+    const existingIdx = this.orders.findIndex((o) => o.id === newOrder.id);
     if (existingIdx >= 0) {
       this.orders[existingIdx] = newOrder;
     } else {
       this.orders.unshift(newOrder);
     }
-
-    // Cache for idempotency (keep last 2000 idempotency entries)
     if (idempotencyKey) {
       this.idempotencyCache.set(idempotencyKey, { order: newOrder, timestamp: Date.now() });
       if (this.idempotencyCache.size > 2000) {
@@ -492,112 +647,78 @@ export class DatabaseEngine {
         if (oldestKey) this.idempotencyCache.delete(oldestKey);
       }
     }
-
     this.scheduleSave(100);
-
-    return {
-      success: true,
-      order: newOrder,
-    };
   }
 
-  // ==========================================
-  // CONCURRENT SIMULATION & STRESS TEST
-  // ==========================================
-
   /**
-   * Simulates up to 1,000 customers placing orders simultaneously under concurrent load.
-   * Performs an automated stock & ledger audit before and after to prove mathematical consistency.
+   * Simulates concurrent customer checkout bursts to verify atomic stock consistency.
+   * @param customerCount Total orders to simulate (10-2000)
+   * @param batchConcurrency Batch size per wave (5-100)
+   * @returns Throughput and non-negative inventory audit report
    */
   public async simulateConcurrentLoad(customerCount = 1000, batchConcurrency = 50): Promise<StressTestResult> {
     const totalSimulated = Math.min(2000, Math.max(10, customerCount));
     const concurrency = Math.min(100, Math.max(5, batchConcurrency));
-
-    // Audit before
-    const initialStockSummary = this.produce.slice(0, 6).map(p => ({
-      produceId: p.id,
-      name: p.name,
-      stockKg: p.currentStockKg,
-    }));
-
+    const initialStockSummary = this.summarizeTopStock();
+    const virtualOrders = this.buildSimulationBatch(totalSimulated);
     const startTime = Date.now();
-    let ordersPlaced = 0;
-    let ordersRejectedStock = 0;
+    const stats = this.runSimulationWaves(virtualOrders, concurrency);
+    const durationMs = Math.max(1, Date.now() - startTime);
 
-    // Build 1,000 randomized orders across societies
-    const virtualOrders: Partial<Order>[] = [];
-    const societyNames = this.societies.map(s => s.name);
-    const availableProduce = this.produce.filter(p => p.currentStockKg > 0);
+    await this.flushToDisk();
+    return {
+      totalSimulated,
+      concurrency,
+      ordersPlaced: stats.ordersPlaced,
+      ordersRejectedStock: stats.ordersRejectedStock,
+      durationMs,
+      throughputPerSecond: Math.round((totalSimulated / (durationMs / 1000)) * 10) / 10,
+      initialStockSummary,
+      finalStockSummary: this.summarizeTopStock(),
+      stockAuditPassed: this.produce.every((p) => p.currentStockKg >= 0),
+      timestamp: new Date().toISOString(),
+    };
+  }
 
+  private summarizeTopStock(): { produceId: string; name: string; stockKg: number }[] {
+    return this.produce.slice(0, 6).map((p) => ({ produceId: p.id, name: p.name, stockKg: p.currentStockKg }));
+  }
+
+  private buildSimulationBatch(totalSimulated: number): Partial<Order>[] {
+    const available = this.produce.filter((p) => p.currentStockKg > 0);
+    const batch: Partial<Order>[] = [];
     for (let i = 0; i < totalSimulated; i++) {
-      const soc = this.societies[i % this.societies.length] || this.societies[0];
-      const targetProd = availableProduce[i % availableProduce.length] || this.produce[0];
-      const orderQty = (i % 3) + 1; // 1 to 3 kg
-
-      virtualOrders.push({
+      const soc = this.societies[i % this.societies.length] ?? this.societies[0];
+      const prod = available[i % available.length] ?? this.produce[0];
+      const qty = (i % 3) + 1;
+      batch.push({
         id: `sim_ord_${Date.now()}_${i}`,
         customerName: `Resident #${i + 1}`,
         customerPhone: `+91 98${String(10000000 + i).slice(-8)}`,
         societyId: soc.id,
         societyName: soc.name,
         flatWing: `Flat ${101 + (i % 800)}`,
-        items: [
-          {
-            produceId: targetProd.id,
-            produceName: targetProd.name,
-            quantity: orderQty,
-            unit: targetProd.unit,
-            price: targetProd.pricePerUnit,
-            produce: targetProd,
-          },
-        ],
-        subtotal: targetProd.pricePerUnit * orderQty,
-        total: targetProd.pricePerUnit * orderQty,
+        items: [{ produceId: prod.id, produceName: prod.name, quantity: qty, unit: prod.unit, price: prod.pricePerUnit, produce: prod }],
         paymentMethod: 'online',
-        paymentStatus: 'paid',
       });
     }
+    return batch;
+  }
 
-    // Process concurrently in chunks to simulate network wave
-    for (let idx = 0; idx < virtualOrders.length; idx += concurrency) {
-      const chunk = virtualOrders.slice(idx, idx + concurrency);
-      const results = chunk.map(order => this.executeOrderTransaction(order, `idemp_${order.id}`));
-      for (const res of results) {
-        if (res.success) {
-          ordersPlaced++;
-        } else {
-          ordersRejectedStock++;
-        }
+  private runSimulationWaves(
+    orders: Partial<Order>[],
+    concurrency: number
+  ): { ordersPlaced: number; ordersRejectedStock: number } {
+    let ordersPlaced = 0;
+    let ordersRejectedStock = 0;
+    for (let idx = 0; idx < orders.length; idx += concurrency) {
+      for (const order of orders.slice(idx, idx + concurrency)) {
+        const res = this.executeOrderTransaction(order, `idemp_${order.id}`, { enforceMinOrder: false });
+        if (res.success) ordersPlaced += 1;
+        else ordersRejectedStock += 1;
       }
     }
-
-    const durationMs = Math.max(1, Date.now() - startTime);
-    const throughputPerSecond = Math.round((totalSimulated / (durationMs / 1000)) * 10) / 10;
-
-    // Audit after
-    const finalStockSummary = this.produce.slice(0, 6).map(p => ({
-      produceId: p.id,
-      name: p.name,
-      stockKg: p.currentStockKg,
-    }));
-
-    // Stock audit verification: No produce item should ever have negative stock
-    const stockAuditPassed = this.produce.every(p => p.currentStockKg >= 0);
-
-    await this.flushToDisk();
-
-    return {
-      totalSimulated,
-      concurrency,
-      ordersPlaced,
-      ordersRejectedStock,
-      durationMs,
-      throughputPerSecond,
-      initialStockSummary,
-      finalStockSummary,
-      stockAuditPassed,
-      timestamp: new Date().toISOString(),
-    };
+    return { ordersPlaced, ordersRejectedStock };
   }
 }
 

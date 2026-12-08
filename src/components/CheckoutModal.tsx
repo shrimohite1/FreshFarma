@@ -1,38 +1,48 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import confetti from 'canvas-confetti';
-import { 
-  X, 
+import {
+  X,
   ArrowLeft,
-  MapPin, 
-  User, 
-  Phone, 
-  Home, 
-  CreditCard, 
-  QrCode, 
-  Truck, 
-  CheckCircle2, 
+  MapPin,
+  User,
+  Phone,
+  Home,
+  QrCode,
+  Truck,
+  CheckCircle2,
   ArrowRight,
-  ShieldCheck,
   ShoppingBag,
   FileText,
   Copy,
-  Check
+  Check,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { Order } from '../types';
+import type { Order } from '../types';
 import { useSwipeGesture } from '../lib/useSwipeGesture';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
+import { sanitizePII, stripHtmlAndBound } from '../utils/piiSanitizer';
+import { PrivacyShieldBadge } from './PrivacyShieldBadge';
+import { generateSecureId } from '../utils/localFallback';
+import { formatInr, formatInrFromPaise, toPaise } from '../utils/pricing';
 
 interface CheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOrderSuccess: (order: Order) => void;
+  initialDeliveryNotes?: string;
+  onClearDraftNotes?: () => void;
 }
 
+/**
+ * Multi-step resident checkout modal featuring client-side PII masking on delivery
+ * instructions, integer-paise totals, Online/COD modes, and accessible dialog semantics.
+ */
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   isOpen,
   onClose,
   onOrderSuccess,
+  initialDeliveryNotes = '',
+  onClearDraftNotes,
 }) => {
   const {
     currentUser,
@@ -44,20 +54,55 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     createOrder,
     setIsCartDrawerOpen,
     storeSettings,
-    t,
   } = useApp();
 
   const [step, setStep] = useState<'details' | 'payment' | 'success'>('details');
   const [copiedUpi, setCopiedUpi] = useState(false);
 
+  const [customerName, setCustomerName] = useState(currentUser.name || '');
+  const [customerPhone, setCustomerPhone] = useState(currentUser.phone || '');
+  const [societyName, setSocietyName] = useState(currentSociety.name || 'Greenwoods Palms Residency');
+  const [customSociety, setCustomSociety] = useState('');
+  const [isCustomSociety, setIsCustomSociety] = useState(false);
+  const [flatWing, setFlatWing] = useState(currentUser.flatWing || '');
+  const [deliveryNotes, setDeliveryNotes] = useState(initialDeliveryNotes);
+
+  const [paymentMethod, setPaymentMethod] = useState<'online' | 'cod'>('online');
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [createdOrder, setCreatedOrder] = useState<Order | null>(null);
+  const [formError, setFormError] = useState('');
+
+  const notesPiiResult = useMemo(() => sanitizePII(deliveryNotes), [deliveryNotes]);
+
+  useBodyScrollLock(isOpen);
+
+  useEffect(() => {
+    if (isOpen && initialDeliveryNotes) {
+      setDeliveryNotes(initialDeliveryNotes);
+    }
+  }, [isOpen, initialDeliveryNotes]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isOpen && step !== 'success') {
+        onClose();
+      }
+    };
+    if (isOpen) {
+      window.addEventListener('keydown', handleKeyDown);
+    }
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, step, onClose]);
+
   const handleCopyUpi = () => {
     const upi = storeSettings?.upiId || 'freshfarma.kisan@okhdfcbank';
-    navigator.clipboard.writeText(upi);
+    void navigator.clipboard?.writeText(upi);
     setCopiedUpi(true);
-    setTimeout(() => setCopiedUpi(false), 2000);
+    window.setTimeout(() => setCopiedUpi(false), 2000);
   };
 
   const handleStepBack = () => {
+    setFormError('');
     if (step === 'payment') {
       setStep('details');
     } else if (step === 'details') {
@@ -67,43 +112,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   const swipeHandlers = useSwipeGesture({
-    onSwipeRight: () => handleStepBack(),
+    onSwipeRight: handleStepBack,
   });
-
-  // Robustly lock body scrolling across mobile and desktop
-  useBodyScrollLock(isOpen);
-
-  React.useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen && step !== 'success') {
-        onClose();
-      }
-    };
-    if (isOpen) {
-      window.addEventListener('keydown', handleKeyDown);
-    }
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen, step, onClose]);
-  
-  // Resident details (No login required - resident enters their info directly)
-  const [customerName, setCustomerName] = useState(currentUser.name || '');
-  const [customerPhone, setCustomerPhone] = useState(currentUser.phone || '');
-  const [societyName, setSocietyName] = useState(currentSociety.name || 'Greenwoods Palms Residency');
-  const [customSociety, setCustomSociety] = useState('');
-  const [isCustomSociety, setIsCustomSociety] = useState(false);
-  const [flatWing, setFlatWing] = useState(currentUser.flatWing || '');
-  const [deliveryNotes, setDeliveryNotes] = useState('');
-
-  // 2 payment options only: 'online' | 'cod'
-  const [paymentMethod, setPaymentMethod] = useState<'online' | 'cod'>('online');
-  const [onlineProvider, setOnlineProvider] = useState<'upi' | 'card'>('upi');
-
-  // Processing state
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [createdOrder, setCreatedOrder] = useState<Order | null>(null);
-  const [formError, setFormError] = useState('');
 
   if (!isOpen) return null;
 
@@ -133,20 +143,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const handlePlaceOrder = async () => {
     setIsProcessing(true);
+    setFormError('');
     try {
-      const finalSociety = isCustomSociety ? customSociety.trim() : societyName;
-      const matchedSociety = societies.find(s => s.name.toLowerCase() === finalSociety.toLowerCase());
+      const finalSociety = stripHtmlAndBound(isCustomSociety ? customSociety : societyName, 120).text;
+      const matchedSociety = societies.find((s) => s.name.toLowerCase() === finalSociety.toLowerCase());
 
       const orderPayload: Partial<Order> = {
-        customerName: customerName.trim(),
-        customerPhone: customerPhone.trim(),
+        customerName: stripHtmlAndBound(customerName, 100).text,
+        customerPhone: stripHtmlAndBound(customerPhone, 25).text,
         societyName: finalSociety,
-        societyId: matchedSociety?.id || `soc_${Date.now()}`,
-        flatWing: flatWing.trim(),
-        deliveryNotes: deliveryNotes.trim(),
-        paymentMethod: paymentMethod,
+        societyId: matchedSociety?.id || generateSecureId('soc'),
+        flatWing: stripHtmlAndBound(flatWing, 80).text,
+        deliveryNotes: notesPiiResult.sanitizedText,
+        paymentMethod,
         paymentStatus: paymentMethod === 'online' ? 'paid' : 'pending',
-        items: cart.map(c => ({
+        items: cart.map((c) => ({
           produceId: c.produce.id,
           produceName: c.produce.name,
           quantity: c.quantity,
@@ -161,20 +172,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
       const newOrder = await createOrder(orderPayload);
       setCreatedOrder(newOrder);
+      setDeliveryNotes('');
+      onClearDraftNotes?.();
       setStep('success');
 
       try {
-        confetti({
+        void confetti({
           particleCount: 75,
           spread: 60,
           origin: { y: 0.6 },
-          colors: ['#5A5A40', '#8C4E34', '#10B981', '#F59E0B'],
+          colors: ['#15803D', '#059669', '#D97706', '#FEF3C7'],
         });
       } catch {
-        // Fallback
+        // Confetti optional
       }
     } catch (err) {
-      console.error('Error creating order:', err);
+      setFormError(err instanceof Error ? err.message : 'Unable to place order right now.');
     } finally {
       setIsProcessing(false);
     }
@@ -184,44 +197,47 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (createdOrder) {
       onOrderSuccess(createdOrder);
     }
+    setStep('details');
+    setCreatedOrder(null);
     onClose();
   };
 
   return (
-    <div 
+    <div
       onClick={(e) => {
         if (e.target === e.currentTarget && step !== 'success') onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in overscroll-contain touch-none"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-stone-900/40 backdrop-blur-sm animate-in fade-in overscroll-contain touch-none"
     >
-      <div 
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="checkout-modal-title"
         {...swipeHandlers}
-        className="bg-white dark:bg-[#242422] w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl border border-[#DCDCD2] dark:border-[#3D3D38] flex flex-col max-h-[92vh] transition-all overscroll-contain"
+        className="ff-raised w-full max-w-lg rounded-2xl overflow-hidden flex flex-col max-h-[92vh] transition-all overscroll-contain"
       >
-        
-        {/* Header */}
-        <div className="p-3.5 sm:p-5 border-b border-[#DCDCD2] dark:border-[#3D3D38] flex items-center justify-between bg-[#FBFBFA] dark:bg-[#20201E] shrink-0 touch-none select-none">
-          <div className="flex items-center gap-2 sm:gap-2.5">
+        <div className="p-4 sm:p-5 border-b border-stone-200/80 dark:border-emerald-950/60 flex items-center justify-between shrink-0 touch-none select-none">
+          <div className="flex items-center gap-2.5">
             {step !== 'success' && (
               <button
                 type="button"
                 onClick={handleStepBack}
-                className="w-8 h-8 rounded-full bg-[#EAEAE0] dark:bg-[#2D2D2A] text-[#2D2D2A] dark:text-zinc-200 flex items-center justify-center hover:bg-[#DCDCD2] transition shrink-0 active:scale-95"
-                title={step === 'payment' ? 'Back to Address Details' : 'Back to Cart'}
+                aria-label={step === 'payment' ? 'Back to Address Details' : 'Back to Cart'}
+                className="w-9 h-9 rounded-full ff-btn-surface flex items-center justify-center shrink-0 cursor-pointer ff-focus"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
             )}
-            <div className="w-8 h-8 rounded-lg bg-[#5A5A40] text-white flex items-center justify-center font-bold text-sm shadow-2xs shrink-0">
-              <ShoppingBag className="w-4 h-4" />
+            <div className="w-9 h-9 rounded-xl ff-btn-green flex items-center justify-center font-bold text-sm shrink-0">
+              <ShoppingBag className="w-4 h-4" aria-hidden="true" />
             </div>
             <div>
-              <h3 className="font-serif font-bold text-sm sm:text-lg text-[#2D2D2A] dark:text-white leading-tight">
+              <h3 id="checkout-modal-title" className="font-display font-bold text-base sm:text-lg text-stone-900 dark:text-stone-100 leading-tight">
                 {step === 'details' && 'Resident Checkout'}
                 {step === 'payment' && 'Select Payment Option'}
                 {step === 'success' && 'Order Placed to Farmer'}
               </h3>
-              <p className="text-[10px] sm:text-[11px] text-[#2D2D2A]/60 dark:text-zinc-400 truncate max-w-[200px] sm:max-w-none">
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 truncate max-w-[200px] sm:max-w-none">
                 {step === 'details' && 'Enter society & flat — no login needed'}
                 {step === 'payment' && 'Online Payment or Cash on Delivery'}
                 {step === 'success' && 'Dispatched directly into Farmer Console'}
@@ -233,70 +249,70 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="w-8 h-8 rounded-full bg-[#EAEAE0] dark:bg-[#2D2D2A] text-[#2D2D2A] dark:text-zinc-300 flex items-center justify-center hover:bg-[#DCDCD2] transition shrink-0"
-              title="Close"
+              aria-label="Close checkout dialog"
+              className="w-9 h-9 rounded-full ff-btn-surface flex items-center justify-center shrink-0 cursor-pointer ff-focus"
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
-        {/* Form Body */}
         <div className="p-4 sm:p-6 flex-1 min-h-0 overflow-y-auto space-y-4 overscroll-contain touch-pan-y">
-          
-          {/* STEP 1: RESIDENT DETAILS */}
           {step === 'details' && (
             <form onSubmit={handleDetailsSubmit} className="space-y-4 text-xs">
               {formError && (
-                <div className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-xs rounded-xl border border-red-200 dark:border-red-800/50">
+                <div role="alert" className="p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-semibold rounded-xl">
                   {formError}
                 </div>
               )}
 
-              {/* Full Name & Phone */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <label className="font-bold text-[#2D2D2A] dark:text-zinc-300 flex items-center gap-1">
-                    <User className="w-3.5 h-3.5 text-[#5A5A40]" />
+                  <label htmlFor="checkout-name" className="font-semibold text-stone-800 dark:text-stone-200 flex items-center gap-1">
+                    <User className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                     <span>Your Full Name *</span>
                   </label>
                   <input
+                    id="checkout-name"
                     type="text"
                     required
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     placeholder="e.g. Swaroop Pawar"
-                    className="w-full p-2.5 rounded-xl bg-[#F5F5F0] dark:bg-[#1E1E1C] border border-[#DCDCD2] dark:border-[#3D3D38] text-xs font-semibold text-[#2D2D2A] dark:text-white focus:outline-none focus:border-[#5A5A40]"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl ff-inset-input text-xs font-medium"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="font-bold text-[#2D2D2A] dark:text-zinc-300 flex items-center gap-1">
-                    <Phone className="w-3.5 h-3.5 text-[#5A5A40]" />
+                  <label htmlFor="checkout-phone" className="font-semibold text-stone-800 dark:text-stone-200 flex items-center gap-1">
+                    <Phone className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                     <span>Mobile Phone Number *</span>
                   </label>
                   <input
+                    id="checkout-phone"
                     type="tel"
                     required
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
                     placeholder="e.g. 98221 00987"
-                    className="w-full p-2.5 rounded-xl bg-[#F5F5F0] dark:bg-[#1E1E1C] border border-[#DCDCD2] dark:border-[#3D3D38] text-xs font-semibold text-[#2D2D2A] dark:text-white focus:outline-none focus:border-[#5A5A40]"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl ff-inset-input text-xs font-medium"
                   />
                 </div>
               </div>
 
-              {/* Housing Society Selection / Input */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label className="font-bold text-[#2D2D2A] dark:text-zinc-300 flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-[#8C4E34]" />
+                  <label
+                    htmlFor={isCustomSociety ? 'checkout-custom-society' : 'checkout-society-select'}
+                    className="font-semibold text-stone-800 dark:text-stone-200 flex items-center gap-1"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
                     <span>Housing Society Name *</span>
                   </label>
                   <button
                     type="button"
                     onClick={() => setIsCustomSociety(!isCustomSociety)}
-                    className="text-[11px] text-[#8C4E34] hover:underline font-semibold"
+                    className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline font-semibold rounded cursor-pointer ff-focus"
                   >
                     {isCustomSociety ? 'Pick from existing societies' : '+ Type different society'}
                   </button>
@@ -304,9 +320,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
                 {!isCustomSociety ? (
                   <select
+                    id="checkout-society-select"
                     value={societyName}
                     onChange={(e) => setSocietyName(e.target.value)}
-                    className="w-full p-2.5 rounded-xl bg-[#F5F5F0] dark:bg-[#1E1E1C] border border-[#DCDCD2] dark:border-[#3D3D38] text-xs font-semibold text-[#2D2D2A] dark:text-white focus:outline-none focus:border-[#5A5A40]"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl ff-inset-input text-xs font-medium"
                   >
                     {societies.map((s) => (
                       <option key={s.id} value={s.name}>
@@ -316,247 +333,261 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </select>
                 ) : (
                   <input
+                    id="checkout-custom-society"
                     type="text"
                     required
                     value={customSociety}
                     onChange={(e) => setCustomSociety(e.target.value)}
                     placeholder="e.g. Pride Panorama, Senapati Bapat Road"
-                    className="w-full p-2.5 rounded-xl bg-[#F5F5F0] dark:bg-[#1E1E1C] border border-[#DCDCD2] dark:border-[#3D3D38] text-xs font-semibold text-[#2D2D2A] dark:text-white focus:outline-none focus:border-[#5A5A40]"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl ff-inset-input text-xs font-medium"
                   />
                 )}
               </div>
 
-              {/* Flat No / Wing */}
               <div className="space-y-1.5">
-                <label className="font-bold text-[#2D2D2A] dark:text-zinc-300 flex items-center gap-1">
-                  <Home className="w-3.5 h-3.5 text-[#5A5A40]" />
+                <label htmlFor="checkout-flat" className="font-semibold text-stone-800 dark:text-stone-200 flex items-center gap-1">
+                  <Home className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                   <span>Flat No / Wing / Tower *</span>
                 </label>
                 <input
+                  id="checkout-flat"
                   type="text"
                   required
                   value={flatWing}
                   onChange={(e) => setFlatWing(e.target.value)}
                   placeholder="e.g. Flat 604, Tower B / Wing A"
-                  className="w-full p-2.5 rounded-xl bg-[#F5F5F0] dark:bg-[#1E1E1C] border border-[#DCDCD2] dark:border-[#3D3D38] text-xs font-semibold text-[#2D2D2A] dark:text-white focus:outline-none focus:border-[#5A5A40]"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl ff-inset-input text-xs font-medium"
                 />
               </div>
 
-              {/* Delivery Notes */}
               <div className="space-y-1.5">
-                <label className="font-bold text-[#2D2D2A] dark:text-zinc-300 flex items-center gap-1">
-                  <FileText className="w-3.5 h-3.5 text-[#5A5A40]" />
+                <label htmlFor="checkout-notes" className="font-semibold text-stone-800 dark:text-stone-200 flex items-center gap-1">
+                  <FileText className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                   <span>Delivery Instructions (Optional)</span>
                 </label>
                 <input
+                  id="checkout-notes"
                   type="text"
                   value={deliveryNotes}
                   onChange={(e) => setDeliveryNotes(e.target.value)}
                   placeholder="e.g. Ring flat intercom 604 or leave with gate security"
-                  className="w-full p-2.5 rounded-xl bg-[#F5F5F0] dark:bg-[#1E1E1C] border border-[#DCDCD2] dark:border-[#3D3D38] text-xs text-[#2D2D2A] dark:text-white focus:outline-none focus:border-[#5A5A40]"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl ff-inset-input text-xs"
                 />
+                <PrivacyShieldBadge result={notesPiiResult} contextLabel="Delivery Instructions" />
               </div>
 
-              {/* Order Cart Quick Preview */}
-              <div className="p-3 bg-[#EAEAE0] dark:bg-[#2D2D2A] rounded-xl border border-[#DCDCD2] dark:border-[#3D3D38] space-y-1.5">
-                <div className="flex justify-between items-center text-xs font-bold text-[#2D2D2A] dark:text-white">
+              <div className="p-3.5 ff-raised-sm rounded-2xl space-y-1.5">
+                <div className="flex justify-between items-center text-xs font-semibold text-stone-800 dark:text-stone-200 tabular-nums">
                   <span>Cart Summary ({cart.length} produce types):</span>
-                  <span className="font-serif text-sm">₹{cartTotal}</span>
+                  <span className="font-display font-bold text-base text-emerald-700 dark:text-emerald-400">
+                    {formatInr(cartTotal)}
+                  </span>
                 </div>
-                <div className="text-[11px] text-[#2D2D2A]/70 dark:text-zinc-400 truncate">
-                  {cart.map(c => `${c.produce.name} (${c.quantity} ${c.produce.unit})`).join(', ')}
+                <div className="text-[11px] text-stone-500 truncate">
+                  {cart.map((c) => `${c.produce.name} (${c.quantity} ${c.produce.unit})`).join(', ')}
                 </div>
               </div>
 
-              {/* Navigation Action Buttons */}
-              <div className="flex gap-2 pt-1">
+              <div className="flex gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     onClose();
                     setIsCartDrawerOpen(true);
                   }}
-                  className="px-4 py-3 bg-[#EAEAE0] dark:bg-[#2D2D2A] text-[#2D2D2A] dark:text-zinc-300 font-bold text-xs rounded-xl hover:bg-[#DCDCD2] transition flex items-center gap-1.5 shrink-0"
+                  className="min-h-[44px] px-5 py-2 ff-btn-surface font-semibold text-xs rounded-full flex items-center gap-1.5 shrink-0 cursor-pointer ff-focus"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Cart</span>
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-3 bg-[#5A5A40] hover:bg-[#484833] text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2"
+                  className="flex-1 min-h-[44px] py-2 ff-btn-green font-semibold text-xs sm:text-sm rounded-full flex items-center justify-center gap-2 cursor-pointer ff-focus"
                 >
                   <span>Continue to Payment</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
             </form>
           )}
 
-          {/* STEP 2: EXACT 2 PAYMENT OPTIONS (ONLINE vs COD) */}
           {step === 'payment' && (
             <div className="space-y-4 text-xs">
-              <div className="p-3 bg-[#EAEAE0] dark:bg-[#2D2D2A] rounded-xl border border-[#DCDCD2] dark:border-[#3D3D38] flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] text-[#2D2D2A]/60 dark:text-zinc-400 block uppercase font-bold">Delivering To</span>
-                  <span className="font-bold text-[#2D2D2A] dark:text-white">{customerName} • {flatWing}</span>
-                  <span className="text-[11px] text-[#8C4E34] block">{isCustomSociety ? customSociety : societyName}</span>
+              {formError && (
+                <div role="alert" className="p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 text-amber-800 dark:text-amber-300 text-xs font-semibold rounded-xl">
+                  {formError}
                 </div>
-                <div className="text-right">
-                  <span className="text-[10px] text-[#2D2D2A]/60 dark:text-zinc-400 block uppercase font-bold">Total Bill</span>
-                  <span className="font-serif font-bold text-base text-[#5A5A40] dark:text-[#C5C5B5]">₹{cartTotal}</span>
+              )}
+
+              <div className="p-4 ff-raised-sm rounded-2xl flex items-center justify-between">
+                <div>
+                  <span className="text-[10px] text-stone-500 block uppercase font-bold">
+                    Delivering To
+                  </span>
+                  <span className="font-semibold text-stone-900 dark:text-stone-100">
+                    {customerName} · {flatWing}
+                  </span>
+                  <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold block">
+                    {isCustomSociety ? customSociety : societyName}
+                  </span>
+                </div>
+                <div className="text-right tabular-nums">
+                  <span className="text-[10px] text-stone-500 block uppercase font-bold">
+                    Total Bill
+                  </span>
+                  <span className="font-display font-bold text-lg text-emerald-700 dark:text-emerald-400">
+                    {formatInr(cartTotal)}
+                  </span>
                 </div>
               </div>
 
-              {/* 2 Primary Payment Mode Choices */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Option 1: Online Payment */}
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('online')}
-                  className={`p-4 rounded-xl border text-left transition flex flex-col justify-between gap-3 ${
+                  className={`p-4 rounded-2xl text-left transition flex flex-col justify-between gap-3 cursor-pointer ff-focus ${
                     paymentMethod === 'online'
-                      ? 'border-[#5A5A40] bg-[#EAEAE0]/80 dark:bg-[#33332E] ring-2 ring-[#5A5A40] text-[#2D2D2A] dark:text-white'
-                      : 'border-[#DCDCD2] dark:border-[#3D3D38] hover:bg-[#F5F5F0] dark:hover:bg-[#2A2A26] text-[#2D2D2A]/70 dark:text-zinc-400'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 ring-2 ring-emerald-700'
+                      : 'ff-raised-sm'
                   }`}
                 >
                   <div className="flex items-start justify-between w-full">
-                    <div className="w-9 h-9 rounded-lg bg-[#5A5A40] text-white flex items-center justify-center font-bold">
-                      <QrCode className="w-5 h-5" />
+                    <div className="w-10 h-10 rounded-xl ff-btn-green flex items-center justify-center font-bold">
+                      <QrCode className="w-5 h-5" aria-hidden="true" />
                     </div>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200">
                       Instant Paid
                     </span>
                   </div>
                   <div>
-                    <h4 className="font-bold text-sm text-[#2D2D2A] dark:text-white">1. Online Payment</h4>
-                    <p className="text-[11px] opacity-80 mt-0.5">UPI, GPay, PhonePe, Paytm or Card</p>
+                    <h4 className="font-display font-bold text-sm text-stone-900 dark:text-stone-100">
+                      1. Online Payment
+                    </h4>
+                    <p className="text-[11px] text-stone-500 mt-0.5">UPI, GPay, PhonePe, Paytm or Card</p>
                   </div>
                 </button>
 
-                {/* Option 2: Cash on Delivery */}
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('cod')}
-                  className={`p-4 rounded-xl border text-left transition flex flex-col justify-between gap-3 ${
+                  className={`p-4 rounded-2xl text-left transition flex flex-col justify-between gap-3 cursor-pointer ff-focus ${
                     paymentMethod === 'cod'
-                      ? 'border-[#8C4E34] bg-[#8C4E34]/10 dark:bg-[#8C4E34]/20 ring-2 ring-[#8C4E34] text-[#2D2D2A] dark:text-white'
-                      : 'border-[#DCDCD2] dark:border-[#3D3D38] hover:bg-[#F5F5F0] dark:hover:bg-[#2A2A26] text-[#2D2D2A]/70 dark:text-zinc-400'
+                      ? 'bg-amber-50 dark:bg-amber-950/40 ring-2 ring-amber-600'
+                      : 'ff-raised-sm'
                   }`}
                 >
                   <div className="flex items-start justify-between w-full">
-                    <div className="w-9 h-9 rounded-lg bg-[#8C4E34] text-white flex items-center justify-center font-bold">
-                      <Truck className="w-5 h-5" />
+                    <div className="w-10 h-10 rounded-xl ff-btn-amber flex items-center justify-center font-bold">
+                      <Truck className="w-5 h-5" aria-hidden="true" />
                     </div>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300">
                       Pay on Delivery
                     </span>
                   </div>
                   <div>
-                    <h4 className="font-bold text-sm text-[#2D2D2A] dark:text-white">2. Cash on Delivery</h4>
-                    <p className="text-[11px] opacity-80 mt-0.5">Pay cash directly when produce is delivered</p>
+                    <h4 className="font-display font-bold text-sm text-stone-900 dark:text-stone-100">
+                      2. Cash on Delivery
+                    </h4>
+                    <p className="text-[11px] text-stone-500 mt-0.5">Pay cash directly when produce is delivered</p>
                   </div>
                 </button>
               </div>
 
-              {/* Online Payment Details (UPI / QR) */}
               {paymentMethod === 'online' && (
-                <div className="bg-[#EAEAE0] dark:bg-[#2D2D2A] p-4 rounded-xl border border-[#DCDCD2] dark:border-[#3D3D38] space-y-3">
-                  <div className="flex items-center justify-between text-xs border-b border-[#DCDCD2] dark:border-[#3D3D38] pb-2">
-                    <span className="font-bold text-[#2D2D2A] dark:text-white">Scan & Pay via UPI:</span>
-                    <span className="text-[10px] font-semibold text-[#8C4E34] bg-white dark:bg-[#1E1E1C] px-2 py-0.5 rounded-full border border-[#DCDCD2] dark:border-[#3D3D38]">
+                <div className="ff-raised-sm p-4 rounded-2xl space-y-3">
+                  <div className="flex items-center justify-between text-xs border-b border-stone-200/80 dark:border-emerald-950/60 pb-2">
+                    <span className="font-semibold text-stone-900 dark:text-stone-100">Scan &amp; Pay via UPI:</span>
+                    <span className="text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-2.5 py-0.5 rounded-full">
                       0% Commission Direct to Farmer
                     </span>
                   </div>
 
-                  {/* QR Code Container */}
                   <div className="flex flex-col items-center justify-center">
-                    <div className="w-36 h-36 bg-white p-2 rounded-2xl mx-auto shadow-sm border border-[#DCDCD2] dark:border-zinc-700 flex items-center justify-center overflow-hidden">
+                    <div className="w-36 h-36 bg-white p-2.5 rounded-2xl mx-auto shadow-xs border border-stone-200 flex items-center justify-center overflow-hidden">
                       {storeSettings?.paymentQrUrl ? (
-                        <img 
-                          src={storeSettings.paymentQrUrl} 
-                          alt="Farmer Official Payment QR" 
+                        <img
+                          src={storeSettings.paymentQrUrl}
+                          alt="Farmer Official Payment QR Code"
                           className="w-full h-full object-contain"
                         />
                       ) : (
                         <div className="flex flex-col items-center justify-center p-2 text-center">
-                          <QrCode className="w-24 h-24 text-[#2D2D2A]" />
-                          <span className="text-[9px] font-bold text-[#707068] uppercase tracking-wider mt-1">
+                          <QrCode className="w-24 h-24 text-stone-900" aria-hidden="true" />
+                          <span className="text-[9px] font-bold text-stone-500 uppercase tracking-wider mt-1">
                             UPI QR Code
                           </span>
                         </div>
                       )}
                     </div>
                     {storeSettings?.paymentQrUrl && (
-                      <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold mt-1.5 flex items-center gap-1">
-                        <Check className="w-3 h-3" /> Farmer's Verified QR Code
+                      <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold mt-1.5 flex items-center gap-1">
+                        <Check className="w-3 h-3" aria-hidden="true" /> Farmer&apos;s Verified QR Code
                       </span>
                     )}
                   </div>
 
-                  {/* UPI ID with One-Click Copy */}
                   <div className="text-center space-y-1.5">
-                    <div className="inline-flex items-center gap-1.5 bg-white dark:bg-[#1E1E1C] px-3 py-1.5 rounded-xl border border-[#DCDCD2] dark:border-[#3D3D38] shadow-2xs max-w-full">
-                      <span className="text-xs font-mono text-[#8C4E34] font-bold truncate">
+                    <div className="inline-flex items-center gap-1.5 ff-inset px-3.5 py-2 rounded-full max-w-full">
+                      <span className="text-xs font-mono text-emerald-800 dark:text-emerald-300 font-semibold truncate">
                         {storeSettings?.upiId || 'freshfarma.kisan@okhdfcbank'}
                       </span>
                       <button
                         type="button"
                         onClick={handleCopyUpi}
-                        className="p-1 rounded-md text-[#707068] hover:text-[#2D2D2A] dark:hover:text-white hover:bg-[#EAEAE0] dark:hover:bg-[#33332E] transition shrink-0"
-                        title="Copy UPI ID"
+                        aria-label="Copy farmer UPI ID"
+                        className="p-1 rounded-full text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 transition shrink-0 cursor-pointer ff-focus"
                       >
-                        {copiedUpi ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
+                        {copiedUpi ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
                       </button>
                     </div>
 
-                    <div className="text-[11px] text-[#2D2D2A] dark:text-zinc-200 font-semibold">
-                      Beneficiary: <span className="text-[#5A5A40] dark:text-[#C5C5B0] font-bold">{storeSettings?.upiBeneficiaryName || storeSettings?.farmerName || 'FreshFarma Farmer Collective'}</span>
+                    <div className="text-[11px] text-stone-800 dark:text-stone-200 font-medium">
+                      Beneficiary:{' '}
+                      <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                        {storeSettings?.upiBeneficiaryName || storeSettings?.farmerName || 'FreshFarma Farmer Collective'}
+                      </span>
                     </div>
 
-                    <p className="text-[10px] text-[#2D2D2A]/60 dark:text-zinc-400 max-w-xs mx-auto leading-normal">
+                    <p className="text-[11px] text-stone-500 max-w-xs mx-auto leading-normal">
                       {storeSettings?.paymentQrNotes || 'Scan using Google Pay, PhonePe, Paytm, BHIM, or any UPI app.'}
                     </p>
                   </div>
                 </div>
               )}
 
-              {/* Cash on Delivery Details */}
               {paymentMethod === 'cod' && (
-                <div className="bg-[#8C4E34]/10 dark:bg-[#8C4E34]/15 p-4 rounded-xl border border-[#8C4E34]/30 space-y-1 text-xs">
-                  <div className="font-bold text-[#8C4E34] flex items-center gap-1.5">
-                    <Truck className="w-4 h-4" />
+                <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 p-4 rounded-2xl space-y-1 text-xs">
+                  <div className="font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                    <Truck className="w-4 h-4" aria-hidden="true" />
                     <span>Cash on Delivery Confirmed</span>
                   </div>
-                  <p className="text-[#2D2D2A]/80 dark:text-zinc-300 text-[11px] leading-relaxed">
-                    You can hand over exact cash (₹{cartTotal}) or scan the farmer's personal UPI QR code upon flat delivery. The farmer will mark the bill settled in their console.
+                  <p className="text-stone-700 dark:text-stone-300 text-[11px] leading-relaxed tabular-nums">
+                    You can hand over exact cash ({formatInr(cartTotal)}) or scan the farmer&apos;s personal UPI QR code upon flat delivery.
                   </p>
                 </div>
               )}
 
-              {/* Action Buttons */}
-              <div className="flex gap-2 pt-2">
+              <div className="flex gap-2.5 pt-2">
                 <button
                   type="button"
                   onClick={() => setStep('details')}
-                  className="px-4 py-3 bg-[#EAEAE0] dark:bg-[#2D2D2A] text-[#2D2D2A] dark:text-zinc-300 font-bold text-xs rounded-xl hover:bg-[#DCDCD2] transition"
+                  className="min-h-[44px] px-5 py-2 ff-btn-surface font-semibold text-xs rounded-full cursor-pointer ff-focus"
                 >
                   Back
                 </button>
                 <button
                   type="button"
                   disabled={isProcessing}
-                  onClick={handlePlaceOrder}
-                  className="flex-1 py-3 bg-[#5A5A40] hover:bg-[#484833] text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2"
+                  onClick={() => void handlePlaceOrder()}
+                  className="flex-1 min-h-[44px] py-2 ff-btn-green font-semibold text-xs sm:text-sm rounded-full flex items-center justify-center gap-2 cursor-pointer ff-focus tabular-nums"
                 >
                   {isProcessing ? (
-                    <span>Placing Order & Routing to Farmer...</span>
+                    <span>Placing Order &amp; Routing to Farmer...</span>
                   ) : (
                     <span>
-                      {paymentMethod === 'online' ? `Confirm & Pay ₹${cartTotal} Online` : `Place Cash on Delivery Order (₹${cartTotal})`}
+                      {paymentMethod === 'online'
+                        ? `Confirm & Pay ${formatInr(cartTotal)} Online`
+                        : `Place Cash on Delivery Order (${formatInr(cartTotal)})`}
                     </span>
                   )}
                 </button>
@@ -564,76 +595,85 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           )}
 
-          {/* STEP 3: SUCCESS CONFIRMATION */}
           {step === 'success' && createdOrder && (
             <div className="py-2 space-y-4 text-center">
-              <div className="w-14 h-14 rounded-full bg-emerald-600 text-white mx-auto flex items-center justify-center shadow-xs">
-                <CheckCircle2 className="w-8 h-8" />
+              <div className="w-16 h-16 rounded-full ff-btn-green mx-auto flex items-center justify-center">
+                <CheckCircle2 className="w-8 h-8" aria-hidden="true" />
               </div>
 
               <div>
-                <h3 className="font-serif text-xl font-bold text-[#2D2D2A] dark:text-white">
+                <h3 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
                   Order Successfully Placed!
                 </h3>
-                <p className="text-xs text-[#2D2D2A]/70 dark:text-zinc-300 mt-1">
-                  Order <span className="font-mono font-bold text-[#8C4E34]">#{createdOrder.orderNumber}</span> sent directly to the Farmer section.
+                <p className="text-xs text-stone-500 mt-1 tabular-nums">
+                  Order <span className="font-mono font-bold text-amber-700 dark:text-amber-400">#{createdOrder.orderNumber}</span> sent directly to the Farmer section.
                 </p>
               </div>
 
-              {/* Receipt Summary Card */}
-              <div className="bg-[#EAEAE0] dark:bg-[#2D2D2A] p-4 rounded-xl border border-[#DCDCD2] dark:border-[#3D3D38] text-xs text-left space-y-2.5">
-                <div className="flex justify-between border-b border-[#DCDCD2] dark:border-[#3D3D38] pb-2 font-semibold">
-                  <span>Resident:</span>
-                  <span className="font-bold text-[#2D2D2A] dark:text-white">{createdOrder.customerName} ({createdOrder.customerPhone})</span>
-                </div>
-                
-                <div className="flex justify-between">
-                  <span className="text-[#2D2D2A]/70 dark:text-zinc-400">Society & Flat:</span>
-                  <span className="font-bold text-[#2D2D2A] dark:text-white text-right">{createdOrder.societyName} • {createdOrder.flatWing}</span>
+              <div className="ff-raised-sm p-4 rounded-2xl text-xs text-left space-y-2.5">
+                <div className="flex justify-between border-b border-stone-200/80 dark:border-emerald-950/60 pb-2 font-semibold">
+                  <span className="text-stone-500">Resident:</span>
+                  <span className="text-stone-900 dark:text-stone-100 tabular-nums">
+                    {createdOrder.customerName} ({createdOrder.customerPhone})
+                  </span>
                 </div>
 
                 <div className="flex justify-between">
-                  <span className="text-[#2D2D2A]/70 dark:text-zinc-400">Payment Mode:</span>
-                  <span className={`font-bold px-2 py-0.5 rounded text-[10px] uppercase ${
-                    createdOrder.paymentMethod === 'online' 
-                      ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300' 
-                      : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                  }`}>
+                  <span className="text-stone-500">Society &amp; Flat:</span>
+                  <span className="font-semibold text-stone-900 dark:text-stone-100 text-right">
+                    {createdOrder.societyName} · {createdOrder.flatWing}
+                  </span>
+                </div>
+
+                <div className="flex justify-between">
+                  <span className="text-stone-500">Payment Mode:</span>
+                  <span
+                    className={`font-bold px-2.5 py-0.5 rounded-full text-[10px] uppercase ${
+                      createdOrder.paymentMethod === 'online'
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                    }`}
+                  >
                     {createdOrder.paymentMethod === 'online' ? 'Online Paid' : 'Cash on Delivery'}
                   </span>
                 </div>
 
-                <div className="border-t border-[#DCDCD2] dark:border-[#3D3D38] pt-2 space-y-1">
-                  <span className="text-[10px] uppercase font-bold text-[#2D2D2A]/60 dark:text-zinc-400 block">Ordered Produce:</span>
+                <div className="border-t border-stone-200/80 dark:border-emerald-950/60 pt-2 space-y-1">
+                  <span className="text-[10px] uppercase font-bold text-stone-500 block">
+                    Ordered Produce:
+                  </span>
                   {(createdOrder.items || []).map((item, idx) => (
-                    <div key={`${item.produceId || 'item'}-${idx}`} className="flex justify-between text-[11px]">
-                      <span>{item.produceName} ({item.quantity} {item.unit})</span>
-                      <span className="font-semibold text-[#2D2D2A] dark:text-white">₹{item.price * item.quantity}</span>
+                    <div key={`${item.produceId || 'item'}-${idx}`} className="flex justify-between text-[11px] tabular-nums">
+                      <span>
+                        {item.produceName} ({item.quantity} {item.unit})
+                      </span>
+                      <span className="font-semibold text-stone-900 dark:text-stone-100">
+                        {formatInrFromPaise(toPaise(item.price || 0) * item.quantity)}
+                      </span>
                     </div>
                   ))}
                 </div>
 
-                <div className="border-t border-[#DCDCD2] dark:border-[#3D3D38] pt-2 flex justify-between font-bold text-sm text-[#2D2D2A] dark:text-white">
+                <div className="border-t border-stone-200/80 dark:border-emerald-950/60 pt-2 flex justify-between font-bold text-sm text-stone-900 dark:text-stone-100 tabular-nums">
                   <span>Total Amount:</span>
-                  <span className="font-serif">₹{createdOrder.total}</span>
+                  <span className="font-display text-lg text-emerald-700 dark:text-emerald-400">
+                    {formatInr(createdOrder.total)}
+                  </span>
                 </div>
               </div>
 
-              {/* Action Buttons */}
               <div className="pt-2">
                 <button
                   type="button"
                   onClick={handleFinish}
-                  className="w-full py-3.5 bg-[#5A5A40] hover:bg-[#484833] text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2"
+                  className="w-full min-h-[46px] py-3 ff-btn-green font-semibold text-xs sm:text-sm rounded-full flex items-center justify-center gap-2 cursor-pointer ff-focus"
                 >
-                  <span>Done • Return to Produce Catalog</span>
+                  <span>Done · Return to Produce Catalog</span>
                 </button>
               </div>
             </div>
           )}
-
         </div>
-
       </div>
     </div>
   );

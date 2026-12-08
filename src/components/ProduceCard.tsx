@@ -1,247 +1,287 @@
-import React, { useState } from 'react';
-import { 
-  Plus, 
-  Minus, 
-  Leaf, 
-  ShieldCheck, 
-  Clock, 
-  Star, 
-  QrCode, 
-  Sparkles, 
-  Info,
-  Check
-} from 'lucide-react';
-import { ProduceItem } from '../types';
+import React, { useState, useRef, useEffect } from 'react';
+import { Plus, Minus, Check } from 'lucide-react';
+import type { ProduceItem } from '../types';
 import { useApp } from '../context/AppContext';
+import {
+  calculateFarmerPayoutSplitPaise,
+  formatInr,
+  toPaise,
+} from '../utils/pricing';
 
 interface ProduceCardProps {
   produce: ProduceItem;
+  qtyInCart?: number;
 }
 
-export const ProduceCard: React.FC<ProduceCardProps> = ({ produce }) => {
-  const { addToCart, cart, updateCartQuantity, setSelectedProduceDetail, language, t } = useApp();
+function formatCompactHarvestTime(harvestDate: string): string {
+  const cleaned = harvestDate.replace(/^Today,\s*/i, '').trim();
+  if (!cleaned) return 'Dawn';
+  return cleaned.startsWith('0') ? cleaned.slice(1) : cleaned;
+}
+
+function formatOriginPair(farmName: string, farmLocation: string, compact: boolean): string {
+  const parts = farmLocation.split(',');
+  const locality = (parts[parts.length - 1] || '').trim();
+  const baseFarm = compact ? farmName.split(' ')[0] || farmName : farmName;
+  return locality ? `${baseFarm} · ${locality}` : farmName;
+}
+
+function getDisplayProduceName(produce: ProduceItem, language: string): string {
+  if (language === 'hi' && produce.hindiName) return produce.hindiName;
+  if (language === 'mr' && produce.marathiName) return produce.marathiName;
+  return produce.name;
+}
+
+function getFarmerSharePercent(pricePerUnit: number): number {
+  const unitPaise = Math.max(100, toPaise(pricePerUnit));
+  const logisticsPaise = Math.max(100, Math.round(unitPaise * 0.12));
+  const split = calculateFarmerPayoutSplitPaise(unitPaise, 0, logisticsPaise);
+  return Math.round(split.farmerSharePercent);
+}
+
+interface CardImageBoxProps {
+  produce: ProduceItem;
+  compactTime: string;
+  imgError: boolean;
+  onImageError: () => void;
+  onInspect: () => void;
+}
+
+const CardImageBox: React.FC<CardImageBoxProps> = ({
+  produce,
+  compactTime,
+  imgError,
+  onImageError,
+  onInspect,
+}) => (
+  <button
+    type="button"
+    onClick={onInspect}
+    aria-label={`Inspect ${produce.name} harvest details and lab lot`}
+    className="relative aspect-square sm:aspect-[4/3] w-full overflow-hidden bg-stone-50 dark:bg-[#111A15] cursor-pointer shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+  >
+    {!imgError && produce.image ? (
+      <img
+        src={produce.image}
+        alt={`${produce.name} harvested at ${produce.farmName}`}
+        width={400}
+        height={300}
+        onError={onImageError}
+        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+        loading="lazy"
+        referrerPolicy="no-referrer"
+      />
+    ) : (
+      <div className="w-full h-full bg-gradient-to-br from-emerald-50 via-stone-50 to-amber-50 dark:from-emerald-950/60 dark:via-[#17221C] dark:to-amber-950/40 flex flex-col items-center justify-center gap-1.5 text-emerald-800 dark:text-emerald-300 p-2">
+        <div className="w-10 h-10 rounded-xl bg-emerald-100/80 dark:bg-emerald-900/50 flex items-center justify-center font-display font-bold text-base">
+          {produce.name.charAt(0)}
+        </div>
+        <span className="text-[11px] font-medium text-gray-600 dark:text-stone-400 truncate max-w-full">
+          {produce.farmName}
+        </span>
+      </div>
+    )}
+
+    <span className="absolute bottom-2 left-2 z-10 px-2 py-0.5 rounded-md bg-stone-900/70 backdrop-blur-sm text-white text-[10px] sm:text-[11px] font-medium tabular-nums">
+      <span className="md:hidden">{compactTime}</span>
+      <span className="hidden md:inline">{produce.harvestDate}</span>
+    </span>
+  </button>
+);
+
+interface CardActionControlProps {
+  produceName: string;
+  qtyInCart: number;
+  justAdded: boolean;
+  onAdd: (e: React.MouseEvent) => void;
+  onUpdateQty: (e: React.MouseEvent, nextQty: number) => void;
+}
+
+const CardActionControl: React.FC<CardActionControlProps> = ({
+  produceName,
+  qtyInCart,
+  justAdded,
+  onAdd,
+  onUpdateQty,
+}) => {
+  if (qtyInCart > 0) {
+    return (
+      <div className="w-full min-h-[40px] md:min-h-[42px] bg-emerald-700 text-white rounded-xl shadow-xs flex items-center justify-between px-1 tabular-nums">
+        <button
+          type="button"
+          onClick={(e) => onUpdateQty(e, qtyInCart - 1)}
+          aria-label={`Decrease ${produceName} quantity`}
+          className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-emerald-800 flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+        <span aria-live="polite" className="text-xs sm:text-sm font-bold px-1">
+          {qtyInCart}
+        </span>
+        <button
+          type="button"
+          onClick={(e) => onUpdateQty(e, qtyInCart + 1)}
+          aria-label={`Increase ${produceName} quantity`}
+          className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-emerald-800 flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onAdd}
+      aria-label={`Add ${produceName} to basket`}
+      className={`w-full min-h-[40px] md:min-h-[42px] border font-semibold text-xs sm:text-sm rounded-xl flex items-center justify-center gap-1 transition cursor-pointer shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
+        justAdded
+          ? 'border-emerald-700 bg-emerald-700 text-white'
+          : 'border-emerald-700 text-emerald-800 dark:text-emerald-200 bg-emerald-50/60 dark:bg-emerald-950/50 hover:bg-emerald-700 hover:text-white'
+      }`}
+    >
+      {justAdded ? (
+        <>
+          <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Added</span>
+        </>
+      ) : (
+        <span>+ Add</span>
+      )}
+    </button>
+  );
+};
+
+/**
+ * Dual-viewport produce card: dense 2-column Flipkart layout on mobile (< md) and
+ * spacious 4-column fair-trade card with payout progress bar on desktop (md+).
+ */
+export const ProduceCard: React.FC<ProduceCardProps> = ({ produce, qtyInCart: propQty }) => {
+  const { addToCart, cart, updateCartQuantity, setSelectedProduceDetail, language } = useApp();
   const [justAdded, setJustAdded] = useState(false);
+  const [imgError, setImgError] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const cartItem = cart.find(item => item.produce.id === produce.id);
-  const qtyInCart = cartItem?.quantity || 0;
+  useEffect(() => {
+    setImgError(false);
+  }, [produce.image]);
 
-  const displayName = language === 'hi' && produce.hindiName 
-    ? produce.hindiName 
-    : language === 'mr' && produce.marathiName 
-    ? produce.marathiName 
-    : produce.name;
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
 
-  const discountPercent = Math.round(((produce.marketPrice - produce.pricePerUnit) / produce.marketPrice) * 100);
+  const qtyInCart =
+    propQty !== undefined
+      ? propQty
+      : cart.find((item) => item.produce.id === produce.id)?.quantity ?? 0;
 
-  const handleAdd = () => {
+  const displayName = getDisplayProduceName(produce, language);
+  const compactTime = formatCompactHarvestTime(produce.harvestDate);
+  const mobileOrigin = formatOriginPair(produce.farmName, produce.farmLocation, true);
+  const desktopOrigin = formatOriginPair(produce.farmName, produce.farmLocation, false);
+  const farmerSharePct = getFarmerSharePercent(produce.pricePerUnit);
+  const isLowStock = produce.currentStockKg < 30;
+
+  const handleAdd = (e: React.MouseEvent) => {
+    e.stopPropagation();
     addToCart(produce, 1);
     setJustAdded(true);
-    setTimeout(() => setJustAdded(false), 800);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setJustAdded(false), 800);
+  };
+
+  const handleUpdateQty = (e: React.MouseEvent, nextQty: number) => {
+    e.stopPropagation();
+    updateCartQuantity(produce.id, nextQty);
   };
 
   return (
-    <div className="group bg-white dark:bg-[#242422] rounded-xl sm:rounded-2xl border border-[#DCDCD2] dark:border-[#3D3D38] overflow-hidden shadow-2xs hover:shadow-md hover:border-[#5A5A40] dark:hover:border-[#5A5A40] transition-all duration-300 flex flex-col justify-between h-full">
-      
-      {/* Top Image Section */}
-      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#EAEAE0] dark:bg-[#2D2D2A] cursor-pointer shrink-0" onClick={() => setSelectedProduceDetail(produce)}>
-        <img
-          src={produce.image}
-          alt={produce.name}
-          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-          loading="lazy"
-          referrerPolicy="no-referrer"
-        />
+    <article className="bg-white dark:bg-[#17221C] rounded-2xl border border-stone-200/90 dark:border-emerald-950/70 shadow-[0_4px_14px_-4px_rgba(6,78,59,0.08)] transition-all duration-300 hover:-translate-y-1.5 hover:shadow-[0_18px_32px_-10px_rgba(6,78,59,0.16)] motion-reduce:transition-none motion-reduce:hover:translate-y-0 flex flex-col justify-between overflow-hidden group h-full">
+      <CardImageBox
+        produce={produce}
+        compactTime={compactTime}
+        imgError={imgError}
+        onImageError={() => setImgError(true)}
+        onInspect={() => setSelectedProduceDetail(produce)}
+      />
 
-        {/* Gradient Overlay for badges */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/30 pointer-events-none" />
+      <div className="p-2.5 sm:p-3.5 md:p-4 flex-1 flex flex-col justify-between gap-2.5">
+        <div className="space-y-1">
+          <p className="text-[11px] md:text-xs text-gray-600 dark:text-stone-400 truncate" title={desktopOrigin}>
+            <span className="md:hidden">{mobileOrigin}</span>
+            <span className="hidden md:inline">{desktopOrigin}</span>
+          </p>
 
-        {/* Top Badges */}
-        <div className="absolute top-1.5 sm:top-2.5 left-1.5 sm:left-2.5 flex flex-wrap gap-1 z-10">
-          {produce.pesticideFree && (
-            <span className="px-1.5 sm:px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-bold bg-[#5A5A40]/90 text-white backdrop-blur-md shadow-2xs flex items-center gap-0.5 sm:gap-1">
-              <ShieldCheck className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-[#EAEAE0]" />
-              <span className="hidden sm:inline">0%</span> Chem-Free
-            </span>
-          )}
-          {produce.isOrganic && (
-            <span className="px-1.5 sm:px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-bold bg-[#8C4E34]/90 text-white backdrop-blur-md shadow-2xs flex items-center gap-0.5 sm:gap-1">
-              <Leaf className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-              Organic
-            </span>
-          )}
-        </div>
-
-        {/* Savings Badge */}
-        {discountPercent > 0 && (
-          <div className="absolute top-1.5 sm:top-2.5 right-1.5 sm:right-2.5 px-1.5 sm:px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-extrabold bg-[#8C4E34] text-white shadow-2xs">
-            -{discountPercent}%
-          </div>
-        )}
-
-        {/* Bottom image overlay: Harvest Timestamp */}
-        <div className="absolute bottom-1.5 sm:bottom-2 left-1.5 sm:left-2.5 right-1.5 sm:right-2.5 flex items-center justify-between text-[9px] sm:text-[11px] text-white font-medium z-10 gap-1">
-          <span className="flex items-center gap-0.5 sm:gap-1 bg-black/60 backdrop-blur-md px-2 py-0.5 rounded truncate">
-            <Clock className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-[#DCDCD2] shrink-0" />
-            <span className="truncate">{produce.harvestDate}</span>
-          </span>
-        </div>
-      </div>
-
-      {/* Produce Content Info */}
-      <div className="p-2.5 sm:p-4 flex-1 flex flex-col justify-between space-y-2 sm:space-y-3">
-        
-        <div>
-          {/* Farm Name & Lot Info */}
-          <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-zinc-500 dark:text-zinc-400 mb-0.5">
-            <span className="font-semibold text-[#5A5A40] dark:text-[#C5C5B5] truncate max-w-[120px] sm:max-w-[170px]" title={produce.farmName}>
-              🚜 {produce.farmName}
-            </span>
-            <button
-              onClick={() => setSelectedProduceDetail(produce)}
-              className="flex items-center gap-0.5 sm:gap-1 text-[9px] sm:text-[10px] font-mono text-[#8C4E34] hover:underline whitespace-nowrap shrink-0"
-              title="View Lab Lot"
-            >
-              <QrCode className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
-              <span>#{produce.lotNumber.replace('LOT-', '')}</span>
-            </button>
-          </div>
-
-          {/* Title & Native translation */}
-          <h3 
-            onClick={() => setSelectedProduceDetail(produce)}
-            className="font-serif font-bold text-sm sm:text-base lg:text-lg text-[#2D2D2A] dark:text-[#F5F5F0] cursor-pointer hover:text-[#8C4E34] dark:hover:text-[#C5C5B5] transition leading-tight line-clamp-1 sm:line-clamp-2"
-          >
-            {displayName}
-          </h3>
-
-          {/* Secondary name if different */}
-          {displayName !== produce.name && (
-            <p className="text-[10px] sm:text-xs text-[#2D2D2A]/60 dark:text-zinc-400 font-medium truncate">{produce.name}</p>
-          )}
-
-          {/* Rating and Reviews */}
-          <div className="flex items-center gap-1.5 mt-1 text-[10px] sm:text-xs">
-            <div className="flex items-center gap-0.5 text-amber-600 font-bold">
-              <Star className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-amber-500 text-amber-500" />
-              <span>{produce.rating}</span>
-            </div>
-            <span className="text-[#2D2D2A]/50 dark:text-zinc-500 text-[10px]">({produce.reviewsCount})</span>
-            <span className="text-zinc-300 dark:text-zinc-700 hidden sm:inline">•</span>
-            <span className="text-[10px] sm:text-[11px] text-[#5A5A40] dark:text-[#C5C5B5] font-semibold hidden sm:inline">
-              {produce.grade}
-            </span>
-          </div>
-
-          {/* Bulk Discount Pill */}
-          {produce.bulkDiscount && (
-            <div className="mt-1.5 text-[9px] sm:text-[10px] font-bold text-[#5A5A40] dark:text-[#C5C5B5] bg-[#EAEAE0] dark:bg-[#33332E] border border-[#DCDCD2] dark:border-[#44443E] px-1.5 sm:px-2 py-0.5 rounded-md flex items-center gap-1">
-              <Sparkles className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-[#8C4E34] shrink-0" />
-              <span className="truncate">Deal: {produce.bulkDiscount.minQty}+ {produce.unit} (-{produce.bulkDiscount.discountPercent}%)</span>
-            </div>
-          )}
-        </div>
-
-        {/* Stock status progress bar */}
-        <div className="space-y-0.5 pt-0.5">
-          <div className="flex justify-between text-[9px] sm:text-[11px] font-semibold text-[#2D2D2A]/60 dark:text-zinc-400">
-            <span>{t('stock_left')}</span>
-            <span className={produce.currentStockKg < 30 ? 'text-[#8C4E34] font-bold' : 'text-[#2D2D2A] dark:text-zinc-300'}>
-              {produce.currentStockKg} {produce.unit === 'box' || produce.unit === 'pack' || produce.unit === 'bunch' ? produce.unit : 'kg'}
-            </span>
-          </div>
-          <div className="w-full h-1 bg-[#EAEAE0] dark:bg-[#33332E] rounded-full overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all ${
-                produce.currentStockKg < 30 ? 'bg-[#8C4E34]' : 'bg-[#5A5A40]'
-              }`}
-              style={{ width: `${Math.min(100, (produce.currentStockKg / 200) * 100)}%` }}
-            />
-          </div>
-        </div>
-
-        {/* Pricing & Add to Cart */}
-        <div className="pt-2 border-t border-[#DCDCD2] dark:border-[#3D3D38] flex items-center justify-between gap-1 min-w-0">
-          <div className="min-w-0 flex-1 pr-1">
-            <div className="flex items-baseline gap-1 min-w-0">
-              <span className="text-sm sm:text-lg font-bold font-serif text-[#2D2D2A] dark:text-white truncate">
-                ₹{produce.pricePerUnit}
-              </span>
-              {produce.marketPrice > produce.pricePerUnit && (
-                <span className="text-[9px] sm:text-xs text-[#2D2D2A]/40 dark:text-zinc-500 line-through truncate">
-                  ₹{produce.marketPrice}
-                </span>
-              )}
-            </div>
-            <span className="text-[9px] sm:text-[10px] text-[#2D2D2A]/60 dark:text-zinc-400 uppercase font-semibold block leading-tight truncate">
-              /{produce.unit}
-            </span>
-          </div>
-
-          {/* Stepper / Add button */}
-          {qtyInCart > 0 ? (
-            <div className="flex items-center bg-[#EAEAE0] dark:bg-[#33332E] border border-[#DCDCD2] dark:border-[#44443E] rounded-lg sm:rounded-xl p-0.5 text-xs shrink-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  updateCartQuantity(produce.id, qtyInCart - 1);
-                }}
-                className="w-5 h-5 sm:w-6 sm:h-6 rounded bg-white dark:bg-[#242422] text-[#2D2D2A] dark:text-white flex items-center justify-center font-bold hover:bg-[#DCDCD2] shadow-2xs transition shrink-0"
-                aria-label="Decrease quantity"
-              >
-                <Minus className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-              </button>
-              <span className="font-bold text-[11px] sm:text-xs text-[#2D2D2A] dark:text-white px-1.5 min-w-[18px] text-center">
-                {qtyInCart}
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  updateCartQuantity(produce.id, qtyInCart + 1);
-                }}
-                className="w-5 h-5 sm:w-6 sm:h-6 rounded bg-[#5A5A40] text-white flex items-center justify-center font-bold hover:bg-[#484833] shadow-2xs transition shrink-0"
-                aria-label="Increase quantity"
-              >
-                <Plus className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-              </button>
-            </div>
-          ) : (
+          <h2 className="min-h-[2.35rem] md:min-h-[2.75rem]">
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleAdd();
-              }}
-              className={`h-7 sm:h-8 px-2 sm:px-3 rounded-lg sm:rounded-xl font-bold transition-all duration-200 flex items-center justify-center gap-1 shadow-2xs whitespace-nowrap shrink-0 ${
-                justAdded
-                  ? 'bg-[#8C4E34] text-white scale-95'
-                  : 'bg-[#5A5A40] hover:bg-[#484833] active:scale-95 text-white'
-              }`}
+              onClick={() => setSelectedProduceDetail(produce)}
+              className="font-display text-[13px] md:text-[15px] font-semibold text-gray-900 dark:text-stone-100 leading-snug line-clamp-2 text-left w-full hover:text-emerald-700 dark:hover:text-emerald-300 transition cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
             >
-              {justAdded ? (
-                <>
-                  <Check className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                  <span className="text-[10px] sm:text-xs uppercase font-extrabold tracking-wide">
-                    <span className="sm:hidden">ADDED</span>
-                    <span className="hidden sm:inline">Added</span>
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                  <span className="text-[10px] sm:text-xs uppercase font-extrabold tracking-wide">
-                    <span className="sm:hidden">ADD</span>
-                    <span className="hidden sm:inline">{t('add_to_cart')}</span>
-                  </span>
-                </>
-              )}
+              {displayName}
             </button>
-          )}
+          </h2>
 
+          <div className="flex items-center gap-1.5 min-w-0 tabular-nums pt-0.5">
+            <span className="bg-emerald-700 text-white text-[11px] font-semibold px-1.5 py-0.5 rounded inline-flex items-center gap-0.5 shrink-0">
+              <span>{produce.rating}</span>
+              <span aria-hidden="true">★</span>
+            </span>
+            <span className="text-[11px] text-gray-600 dark:text-stone-400 shrink-0">
+              ({produce.reviewsCount})
+            </span>
+            <span className="md:hidden text-[10px] font-medium text-emerald-800 dark:text-emerald-400 truncate ml-auto">
+              {farmerSharePct}% Farmer
+            </span>
+            <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/50 text-[11px] font-semibold ml-auto truncate">
+              {farmerSharePct}% Farmer
+            </span>
+          </div>
+
+          {/* Slim 2-Tone Fair-Trade Payout Progress Bar on Desktop */}
+          <div className="hidden md:block pt-1" aria-hidden="true">
+            <div className="w-full h-1.5 rounded-full bg-amber-100 dark:bg-amber-950/50 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-emerald-700 transition-all"
+                style={{ width: `${farmerSharePct}%` }}
+              />
+            </div>
+          </div>
         </div>
 
+        <div className="space-y-2 pt-1">
+          <div className="flex items-baseline justify-between gap-1 min-w-0 tabular-nums">
+            <div className="flex items-baseline gap-1 min-w-0">
+              <span className="text-base md:text-lg font-bold text-gray-900 dark:text-stone-100">
+                {formatInr(produce.pricePerUnit)}
+              </span>
+              <span className="text-xs text-gray-600 dark:text-stone-400 truncate">
+                / {produce.unit}
+              </span>
+            </div>
+            <span
+              className={`text-[11px] font-medium shrink-0 ${
+                isLowStock
+                  ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                  : 'text-gray-600 dark:text-stone-400'
+              }`}
+            >
+              {produce.currentStockKg} left
+            </span>
+          </div>
+
+          <CardActionControl
+            produceName={produce.name}
+            qtyInCart={qtyInCart}
+            justAdded={justAdded}
+            onAdd={handleAdd}
+            onUpdateQty={handleUpdateQty}
+          />
+        </div>
       </div>
-    </div>
+    </article>
   );
 };

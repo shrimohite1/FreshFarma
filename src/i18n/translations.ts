@@ -153,6 +153,11 @@ export const translations: Record<LanguageCode, Record<string, string>> = {
     total_amount: 'Total Amount',
     live_tracking: 'Live GPS Tracking',
     otp_share_note: 'Share this OTP with delivery driver when collecting at security gate.',
+    notifications: 'Notifications',
+    subtotal: 'Subtotal',
+    society_discount: 'Society Pool Discount',
+    delivery_fee: 'Delivery Fee',
+    customer_reviews: 'Society Customer Reviews',
   },
 
   hi: {

@@ -1,33 +1,40 @@
 import React from 'react';
-import { Wifi, WifiOff, RefreshCw, CheckCircle2 } from 'lucide-react';
+import { Wifi, WifiOff, RefreshCw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
+/**
+ * Live network connectivity and offline sync queue banner with `aria-live="polite"`.
+ */
 export const OfflineSyncIndicator: React.FC = () => {
   const { isOnline, pendingSyncCount, syncPendingActions, isSyncing } = useApp();
 
   if (isOnline && pendingSyncCount === 0) {
-    return null; // Keep the UI clean when all synced
+    return null;
   }
 
   return (
-    <div className="fixed bottom-4 left-4 z-40 animate-in fade-in slide-in-from-bottom-4">
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-20 md:bottom-4 left-3 sm:left-4 z-40 animate-in fade-in slide-in-from-bottom-4"
+    >
       <div
-        className={`px-4 py-2.5 rounded-xl shadow-xl backdrop-blur-md border text-xs font-semibold flex items-center gap-2.5 ${
+        className={`px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2.5 ${
           isOnline
-            ? 'bg-[#2D2D2A]/95 text-[#F5F5F0] border-[#5A5A40]'
-            : 'bg-[#8C4E34]/95 text-white border-[#8C4E34]'
+            ? 'ff-raised text-stone-900 dark:text-stone-100'
+            : 'ff-btn-amber text-white'
         }`}
       >
         {isOnline ? (
-          <Wifi className="w-4 h-4 text-[#C5C5B0]" />
+          <Wifi className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
         ) : (
-          <WifiOff className="w-4 h-4 text-[#F5F5F0] animate-pulse" />
+          <WifiOff className="w-4 h-4 text-white animate-pulse" aria-hidden="true" />
         )}
 
         <div>
           <span className="font-bold">{isOnline ? 'Online' : 'Offline Mode'}</span>
           {pendingSyncCount > 0 && (
-            <span className="text-[11px] font-normal opacity-90 block">
+            <span className="text-[11px] font-medium opacity-90 block tabular-nums">
               {pendingSyncCount} action{pendingSyncCount > 1 ? 's' : ''} queued in local storage
             </span>
           )}
@@ -35,11 +42,12 @@ export const OfflineSyncIndicator: React.FC = () => {
 
         {isOnline && pendingSyncCount > 0 && (
           <button
-            onClick={syncPendingActions}
+            type="button"
+            onClick={() => void syncPendingActions()}
             disabled={isSyncing}
-            className="ml-2 px-2.5 py-1 bg-[#5A5A40] hover:bg-[#484833] text-white rounded-lg text-[10px] font-bold flex items-center gap-1 transition"
+            className="ff-btn-green ff-focus ml-1 min-h-[32px] px-3 rounded-full text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
           >
-            <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Sync</span>
           </button>
         )}

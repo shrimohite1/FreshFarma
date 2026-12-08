@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { AlertTriangle, Trash2, X, Check } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { AlertTriangle, Trash2, X, Check, Loader2 } from 'lucide-react';
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -12,6 +12,9 @@ interface ConfirmModalProps {
   onClose: () => void;
 }
 
+/**
+ * Accessible confirmation dialog supporting Escape dismissal and async action feedback.
+ */
 export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   isOpen,
   title,
@@ -23,6 +26,16 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onClose,
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
+
+  useEffect(() => {
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isOpen && !isProcessing) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [isOpen, isProcessing, onClose]);
 
   if (!isOpen) return null;
 
@@ -36,39 +49,47 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     }
   };
 
-  const getButtonStyles = () => {
-    switch (confirmVariant) {
-      case 'danger':
-        return 'bg-red-600 hover:bg-red-700 text-white border-red-700 shadow-sm';
-      case 'warning':
-        return 'bg-amber-600 hover:bg-amber-700 text-white border-amber-700 shadow-sm';
-      default:
-        return 'bg-[#5A5A40] hover:bg-[#484833] text-white border-[#5A5A40] shadow-sm';
-    }
+  const buttonStyles: Record<string, string> = {
+    danger: 'ff-btn-amber',
+    warning: 'ff-btn-amber',
+    primary: 'ff-btn-green',
   };
 
+  const isPrimary = confirmVariant === 'primary';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div 
-        className="bg-white dark:bg-[#242422] rounded-2xl max-w-md w-full border border-[#DCDCD2] dark:border-[#3D3D38] shadow-2xl p-5 sm:p-6 space-y-4 animate-in zoom-in-95 duration-150"
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isProcessing) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm animate-in fade-in duration-200"
+    >
+      <div
+        className="ff-raised rounded-2xl max-w-md w-full p-5 sm:p-6 space-y-4 animate-in zoom-in-95 duration-150"
         role="dialog"
         aria-modal="true"
+        aria-labelledby="confirm-modal-title"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className={`p-2.5 rounded-xl shrink-0 ${
-              confirmVariant === 'danger'
-                ? 'bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400'
-                : 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
-            }`}>
+            <div
+              className={`w-10 h-10 rounded-xl shrink-0 flex items-center justify-center shadow-xs ${
+                isPrimary
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400'
+              }`}
+            >
               {confirmVariant === 'danger' ? (
-                <Trash2 className="w-5 h-5" />
+                <Trash2 className="w-5 h-5" aria-hidden="true" />
               ) : (
-                <AlertTriangle className="w-5 h-5" />
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
               )}
             </div>
             <div>
-              <h3 className="font-serif font-bold text-base sm:text-lg text-[#2D2D2A] dark:text-white leading-tight">
+              <h3
+                id="confirm-modal-title"
+                className="font-display font-bold text-lg text-stone-900 dark:text-stone-100 leading-tight"
+              >
                 {title}
               </h3>
             </div>
@@ -76,24 +97,23 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
           <button
             type="button"
+            aria-label="Close confirmation dialog"
             onClick={onClose}
             disabled={isProcessing}
-            className="p-1 rounded-lg text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition"
+            className="ff-btn-surface ff-focus min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center cursor-pointer"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <p className="text-xs sm:text-sm text-[#2D2D2A]/75 dark:text-zinc-300 leading-relaxed">
-          {message}
-        </p>
+        <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 leading-relaxed">{message}</p>
 
-        <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#DCDCD2]/60 dark:border-[#3D3D38]">
+        <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-stone-200/80 dark:border-emerald-950/60">
           <button
             type="button"
             onClick={onClose}
             disabled={isProcessing}
-            className="px-4 py-2 rounded-xl text-xs font-semibold text-[#2D2D2A] dark:text-zinc-300 hover:bg-[#EAEAE0] dark:hover:bg-[#33332E] transition"
+            className="ff-btn-surface ff-focus min-h-[42px] px-5 rounded-full text-xs font-semibold cursor-pointer"
           >
             {cancelLabel}
           </button>
@@ -102,12 +122,14 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             type="button"
             onClick={handleConfirm}
             disabled={isProcessing}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 active:scale-95 disabled:opacity-50 ${getButtonStyles()}`}
+            className={`ff-focus min-h-[42px] px-5 rounded-full text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer ${
+              buttonStyles[confirmVariant] || buttonStyles.primary
+            }`}
           >
             {isProcessing ? (
-              <span className="inline-block animate-spin">⏳</span>
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
             ) : (
-              <Check className="w-4 h-4" />
+              <Check className="w-4 h-4" aria-hidden="true" />
             )}
             <span>{confirmLabel}</span>
           </button>

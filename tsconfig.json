@@ -20,6 +20,9 @@
         "./*"
       ]
     },
+    "strict": true,
+    "noUnusedLocals": true,
+    "noImplicitReturns": true,
     "allowImportingTsExtensions": true,
     "noEmit": true
   }
