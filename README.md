@@ -197,7 +197,7 @@ FreshFarma is a daylight-first direct farm-to-resident e-commerce storefront bac
 ## 11. Live Application Link
 
 - **Live Deployed App (Vercel):** [https://freshfarma.vercel.app/](https://freshfarma.vercel.app/)
-- **Public GitHub Repository:** [https://github.com/pawarswaroop33/freshfarma](https://github.com/pawarswaroop33/freshfarma) *(Replace with your exact public repository URL)*
+- **Public GitHub Repository:** [https://github.com/pawarswaroop33/freshfarma](https://github.com/shrimohite1/freshfarma) *(Replace with your exact public repository URL)*
 - **Security Policy:** [SECURITY.md](SECURITY.md)
 - **Deployment Guide:** [DEPLOYMENT.md](DEPLOYMENT.md)
 
